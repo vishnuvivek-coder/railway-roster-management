@@ -7134,17 +7134,32 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
         // If this staff is replacing an original occupant on this date, link substitute_staff_id on the original occupant's override row
         if (req.body.replaced_staff_id && parseInt(req.body.replaced_staff_id, 10) !== parseInt(staff_id, 10) && targetLink !== null) {
           const replacedStaffId = parseInt(req.body.replaced_staff_id, 10);
-          await run(
-            `INSERT INTO overrides (staff_id, date, overridden_link_number, status, substitute_staff_id, substitute_name, reason, target_category_id)
-             VALUES (?, ?, ?, 'SUBSTITUTE', ?, ?, ?, ?)
-             ON CONFLICT(staff_id, date) DO UPDATE SET
-               substitute_staff_id = excluded.substitute_staff_id,
-               substitute_name = excluded.substitute_name,
-               overridden_link_number = COALESCE(overrides.overridden_link_number, excluded.overridden_link_number),
-               target_category_id = COALESCE(overrides.target_category_id, excluded.target_category_id),
-               reason = COALESCE(overrides.reason, excluded.reason)`,
-            [replacedStaffId, date, targetLink, staff.id, staff.name, `Duty covered by ${staff.name}`, resolvedTargetCat]
-          );
+          const replacedStaff = await get('SELECT * FROM staff WHERE id = ?', [replacedStaffId]);
+          if (replacedStaff) {
+            const replacedCat = await get('SELECT * FROM categories WHERE id = ?', [replacedStaff.category_id]);
+            const replacedDayOffset = getDayOffset(replacedCat.anchor_date, date);
+            const replacedCyclicLink = getBaseLinkNumber(replacedStaff.row_position, replacedDayOffset, replacedCat.cycle_length);
+            const replacedOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [replacedStaff.id, date]);
+            const replacedActiveLink = (replacedOverride && replacedOverride.overridden_link_number !== null)
+              ? replacedOverride.overridden_link_number
+              : replacedCyclicLink;
+
+            // SAFETY GUARD: Only mark replacedStaffId as substitute if their scheduled or active link actually matches targetLink!
+            // If replacedStaffId is on a different link in the same train slot (e.g. Link 10 vs Link 18), DO NOT displace or vacate them!
+            if (parseInt(replacedActiveLink, 10) === parseInt(targetLink, 10) || parseInt(replacedCyclicLink, 10) === parseInt(targetLink, 10)) {
+              await run(
+                `INSERT INTO overrides (staff_id, date, overridden_link_number, status, substitute_staff_id, substitute_name, reason, target_category_id)
+                 VALUES (?, ?, ?, 'SUBSTITUTE', ?, ?, ?, ?)
+                 ON CONFLICT(staff_id, date) DO UPDATE SET
+                   substitute_staff_id = excluded.substitute_staff_id,
+                   substitute_name = excluded.substitute_name,
+                   overridden_link_number = COALESCE(overrides.overridden_link_number, excluded.overridden_link_number),
+                   target_category_id = COALESCE(overrides.target_category_id, excluded.target_category_id),
+                   reason = COALESCE(overrides.reason, excluded.reason)`,
+                [replacedStaffId, date, targetLink, staff.id, staff.name, `Duty covered by ${staff.name}`, resolvedTargetCat]
+              );
+            }
+          }
         }
 
         // Keep non_daily_trains template table clean
@@ -9368,63 +9383,72 @@ app.post('/api/duty/drag-assign-train', requireAdmin, async (req, res) => {
     if (replace_staff_id && parseInt(replace_staff_id, 10) !== parseInt(staff.id, 10)) {
       const replacedStaff = await get('SELECT * FROM staff WHERE id = ?', [replace_staff_id]);
       if (replacedStaff) {
-        replacedStaffObj = replacedStaff;
-        replacedExistingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [replacedStaff.id, date]);
-        replacedExistingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [replacedStaff.id, date]);
         const replacedCat = await get('SELECT * FROM categories WHERE id = ?', [replacedStaff.category_id]);
         const replacedDayOffset = getDayOffset(replacedCat.anchor_date, date);
         const replacedOrigLink = getBaseLinkNumber(replacedStaff.row_position, replacedDayOffset, replacedCat.cycle_length);
-        const relievedReason = `Available at HQ (Relieved by ${staff.name} on Train ${target_train}${effectiveLink ? ` Link #${effectiveLink}` : ''})`;
+        const existingReplacedOv = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [replacedStaff.id, date]);
+        const replacedActiveLink = (existingReplacedOv && existingReplacedOv.overridden_link_number !== null)
+          ? existingReplacedOv.overridden_link_number
+          : replacedOrigLink;
 
-        await run(
-          `INSERT INTO overrides (
-            staff_id, date, overridden_link_number, status, target_category_id,
-            reason, original_link_number, extra_train_no, is_extra,
-            shifted_from_link, shifted_from_train, shifted_place,
-            advance_train_no, is_advance_duty
-          ) VALUES (?, ?, NULL, 'AVAILABLE_FOR_BOOKING', ?, ?, ?, NULL, 0, ?, ?, 'AVAILABLE_AT_HQ', NULL, 0)
-          ON CONFLICT(staff_id, date) DO UPDATE SET
-            overridden_link_number = NULL,
-            status = 'AVAILABLE_FOR_BOOKING',
-            target_category_id = excluded.target_category_id,
-            reason = excluded.reason,
-            extra_train_no = NULL,
-            is_extra = 0,
-            shifted_from_link = excluded.shifted_from_link,
-            shifted_from_train = excluded.shifted_from_train,
-            shifted_place = 'AVAILABLE_AT_HQ',
-            advance_train_no = NULL,
-            is_advance_duty = 0`,
-          [
-            replacedStaff.id,
-            date,
-            replacedStaff.category_id,
-            relievedReason,
-            replacedOrigLink || null,
-            effectiveLink || replacedOrigLink || null,
-            target_train || null
-          ]
-        );
+        // SAFETY GUARD: Only relieve if replacedStaff is actually scheduled or active on effectiveLink!
+        // If replacedStaff is working an adjacent link in the same train slot (e.g. Link 10 vs Link 18), DO NOT relieve or displace them!
+        if (!effectiveLink || parseInt(replacedActiveLink, 10) === parseInt(effectiveLink, 10) || parseInt(replacedOrigLink, 10) === parseInt(effectiveLink, 10)) {
+          replacedStaffObj = replacedStaff;
+          replacedExistingOverride = existingReplacedOv;
+          replacedExistingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [replacedStaff.id, date]);
+          const relievedReason = `Available at HQ (Relieved by ${staff.name} on Train ${target_train}${effectiveLink ? ` Link #${effectiveLink}` : ''})`;
 
-        await syncDutyChangeAcrossAllModules({ get, all, run }, replacedStaff.id, date, {
-          targetTrain: null,
-          targetLink: null,
-          isLeave: false
-        });
-        if (parseInt(replacedStaff.category_id, 10) === 4) {
-          await syncLRSheetRecord(replacedStaff.id, date, 'AVL', relievedReason, 'Universal Sync');
+          await run(
+            `INSERT INTO overrides (
+              staff_id, date, overridden_link_number, status, target_category_id,
+              reason, original_link_number, extra_train_no, is_extra,
+              shifted_from_link, shifted_from_train, shifted_place,
+              advance_train_no, is_advance_duty
+            ) VALUES (?, ?, NULL, 'AVAILABLE_FOR_BOOKING', ?, ?, ?, NULL, 0, ?, ?, 'AVAILABLE_AT_HQ', NULL, 0)
+            ON CONFLICT(staff_id, date) DO UPDATE SET
+              overridden_link_number = NULL,
+              status = 'AVAILABLE_FOR_BOOKING',
+              target_category_id = excluded.target_category_id,
+              reason = excluded.reason,
+              extra_train_no = NULL,
+              is_extra = 0,
+              shifted_from_link = excluded.shifted_from_link,
+              shifted_from_train = excluded.shifted_from_train,
+              shifted_place = 'AVAILABLE_AT_HQ',
+              advance_train_no = NULL,
+              is_advance_duty = 0`,
+            [
+              replacedStaff.id,
+              date,
+              replacedStaff.category_id,
+              relievedReason,
+              replacedOrigLink || null,
+              effectiveLink || replacedOrigLink || null,
+              target_train || null
+            ]
+          );
+
+          await syncDutyChangeAcrossAllModules({ get, all, run }, replacedStaff.id, date, {
+            targetTrain: null,
+            targetLink: null,
+            isLeave: false
+          });
+          if (parseInt(replacedStaff.category_id, 10) === 4) {
+            await syncLRSheetRecord(replacedStaff.id, date, 'AVL', relievedReason, 'Universal Sync');
+          }
+
+          await run(
+            `INSERT INTO muster_records (staff_id, date, code, remarks, updated_by, updated_at)
+             VALUES (?, ?, 'P', ?, 'Admin', CURRENT_TIMESTAMP)
+             ON CONFLICT(staff_id, date) DO UPDATE SET
+               code = 'P',
+               remarks = excluded.remarks,
+               updated_by = excluded.updated_by,
+               updated_at = CURRENT_TIMESTAMP`,
+            [replacedStaff.id, date, relievedReason]
+          );
         }
-
-        await run(
-          `INSERT INTO muster_records (staff_id, date, code, remarks, updated_by, updated_at)
-           VALUES (?, ?, 'P', ?, 'Admin', CURRENT_TIMESTAMP)
-           ON CONFLICT(staff_id, date) DO UPDATE SET
-             code = 'P',
-             remarks = excluded.remarks,
-             updated_by = excluded.updated_by,
-             updated_at = CURRENT_TIMESTAMP`,
-          [replacedStaff.id, date, relievedReason]
-        );
       }
     }
 

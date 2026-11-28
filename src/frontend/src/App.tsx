@@ -3632,7 +3632,24 @@ export default function App() {
       const match = String(val).match(/\d+/);
       return match ? parseInt(match[0], 10) : null;
     };
-    const resolvedReplaceStaffId = cleanStaffId(replaceStaffId) || cleanStaffId(vacantDuty?.originalStaffId) || null;
+
+    // When filling a vacant/unmanned slot, NEVER displace or relieve any other employee!
+    const isTargetSlotVacant = Boolean(
+      (vacantDuty && (
+        vacantDuty.isVacant || 
+        (vacantDuty.name && vacantDuty.name.includes('VACANT')) ||
+        (typeof vacantDuty.staffId === 'string' && vacantDuty.staffId.startsWith('vacant-'))
+      ) && !vacantDuty.isLeave && !vacantDuty.isSick && !vacantDuty.isCr) ||
+      (targetSpecificDuty && (
+        targetSpecificDuty.isVacant || 
+        (targetSpecificDuty.name && targetSpecificDuty.name.includes('VACANT')) ||
+        (typeof targetSpecificDuty.staffId === 'string' && targetSpecificDuty.staffId.startsWith('vacant-'))
+      ) && !targetSpecificDuty.isLeave && !targetSpecificDuty.isSick && !targetSpecificDuty.isCr)
+    );
+
+    const resolvedReplaceStaffId = isTargetSlotVacant
+      ? null
+      : (cleanStaffId(replaceStaffId) || (vacantDuty && (vacantDuty.isLeave || vacantDuty.isSick || vacantDuty.isCr) ? cleanStaffId(vacantDuty.originalStaffId) : null));
 
     try {
       const res = await fetch(`${API_BASE}/duty/drag-assign-train`, {
@@ -8826,7 +8843,7 @@ export default function App() {
                                             dragData = draggedStaff;
                                           }
                                           if (!dragData) return;
-                                          handleDragDropOnTrain(dragData, group);
+                                          handleDragDropOnTrain(dragData, group, d);
                                         }}
                                         style={{
                                           borderBottom: (isLastDuty && !hasExtraRow) ? '2px solid var(--border-glass)' : '1px solid rgba(255, 255, 255, 0.05)',
@@ -9765,7 +9782,7 @@ export default function App() {
                                            } catch (err) {}
                                            if (!dragData && draggedStaff) dragData = draggedStaff;
                                            if (!dragData) return;
-                                           handleDragDropOnTrain(dragData, group);
+                                           handleDragDropOnTrain(dragData, group, d);
                                          }}
                                          style={{ 
                                            borderBottom: '2px solid var(--border-glass)',

@@ -1565,11 +1565,18 @@ export function applySeniorityCoachAllocation(dutiesInSlot) {
       const detailsH1 = getSeniorityDetails(dutyH1);
       const detailsB1 = getSeniorityDetails(dutyB1);
 
-      // If dutyB1 has higher seniority than dutyH1, swap the persons
-      if (isSenior(dutyB1, dutyH1)) {
-        const bBadge = detailsB1.badgeText || detailsB1.name;
-        const hBadge = detailsH1.badgeText || detailsH1.name;
-        shiftStaffDuties(dutyH1, dutyB1, `COR Seniority: ${bBadge} is senior to ${hBadge} (Allotted H1,H2,A1,A2,A3)`);
+      // CRITICAL GUARD: Seniority swapping must ONLY occur if BOTH duties are actively manned by REAL human staff!
+      // If either duty is unmanned / vacant, NEVER swap or shift anyone into a vacant slot!
+      const isMannedH1 = !detailsH1.isVacant && !dutyH1.isVacant && dutyH1.name && !dutyH1.name.toUpperCase().includes('VACANT');
+      const isMannedB1 = !detailsB1.isVacant && !dutyB1.isVacant && dutyB1.name && !dutyB1.name.toUpperCase().includes('VACANT');
+
+      if (isMannedH1 && isMannedB1) {
+        // If dutyB1 has higher seniority than dutyH1, swap the persons
+        if (isSenior(dutyB1, dutyH1)) {
+          const bBadge = detailsB1.badgeText || detailsB1.name;
+          const hBadge = detailsH1.badgeText || detailsH1.name;
+          shiftStaffDuties(dutyH1, dutyB1, `COR Seniority: ${bBadge} is senior to ${hBadge} (Allotted H1,H2,A1,A2,A3)`);
+        }
       }
     }
   }
@@ -1593,11 +1600,18 @@ export function applySeniorityCoachAllocation(dutiesInSlot) {
       const detailsAcSl = getSeniorityDetails(dutyAcSl);
       const detailsSl = getSeniorityDetails(dutySl);
 
-      // If dutySl has higher seniority than dutyAcSl, swap the persons
-      if (isSenior(dutySl, dutyAcSl)) {
-        const slBadge = detailsSl.badgeText || detailsSl.name;
-        const acBadge = detailsAcSl.badgeText || detailsAcSl.name;
-        shiftStaffDuties(dutyAcSl, dutySl, `TTE Seniority: ${slBadge} is senior to ${acBadge} (Allotted AC+SL)`);
+      // CRITICAL GUARD: Seniority swapping must ONLY occur if BOTH duties are actively manned by REAL human staff!
+      // If either duty is unmanned / vacant, NEVER swap or shift anyone into a vacant slot!
+      const isMannedAcSl = !detailsAcSl.isVacant && !dutyAcSl.isVacant && dutyAcSl.name && !dutyAcSl.name.toUpperCase().includes('VACANT');
+      const isMannedSl = !detailsSl.isVacant && !dutySl.isVacant && dutySl.name && !dutySl.name.toUpperCase().includes('VACANT');
+
+      if (isMannedAcSl && isMannedSl) {
+        // If dutySl has higher seniority than dutyAcSl, swap the persons
+        if (isSenior(dutySl, dutyAcSl)) {
+          const slBadge = detailsSl.badgeText || detailsSl.name;
+          const acBadge = detailsAcSl.badgeText || detailsAcSl.name;
+          shiftStaffDuties(dutyAcSl, dutySl, `TTE Seniority: ${slBadge} is senior to ${acBadge} (Allotted AC+SL)`);
+        }
       }
     }
   }

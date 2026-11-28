@@ -1517,13 +1517,26 @@ export default function DutyEditModal({
         return match ? parseInt(match[0], 10) : null;
       };
       const origId = cleanStaffId(dutyModal.originalStaffId) || cleanStaffId(dutyModal.staffId);
+      const isVacantOrUnmanned = Boolean(
+        isSlotVacant || 
+        (dutyModal.name && dutyModal.name.includes('VACANT')) ||
+        (typeof dutyModal.staffId === 'string' && dutyModal.staffId.startsWith('vacant-'))
+      );
+      const hasIncumbentLeaveOrSick = Boolean(
+        ['LEAVE', 'SICK', 'CR', 'MARK_LATER'].includes(dutyModal.status) ||
+        ['LEAVE', 'SICK', 'CR', 'MARK_LATER'].includes(dutyModal.originalStaffStatus)
+      );
+      const effectiveReplacedStaffId = (!isVacantOrUnmanned && origId && origId !== assignedStaffObj.id)
+        ? origId
+        : (hasIncumbentLeaveOrSick && origId && origId !== assignedStaffObj.id ? origId : null);
+
       const assignPayload = {
         staff_id: assignedStaffObj.id,
         date: selectedDate,
         action: 'CHANGED_LINK',
         new_link_number: linkNum,
         target_category_id: targetCatIdNum,
-        replaced_staff_id: (origId && origId !== assignedStaffObj.id) ? origId : null,
+        replaced_staff_id: effectiveReplacedStaffId,
         preserve_original_link: preserveOriginalLink,
         reason: assignReason || (linkNum ? `Assigned to Link #${linkNum}${dutyModal.originalStaffName ? ` (Relief for ${dutyModal.originalStaffName})` : ''}` : 'Assigned duty link')
       };
@@ -1564,7 +1577,7 @@ export default function DutyEditModal({
 
       // If the current slot had an active incumbent employee who is not vacant and not the same person,
       // relieve them to HQ (Available for Booking / Standby)
-      if (dutyModal.staffId && !isSlotVacant && dutyModal.staffId !== assignedStaffObj.id) {
+      if (dutyModal.staffId && !isSlotVacant && !isVacantOrUnmanned && dutyModal.staffId !== assignedStaffObj.id) {
         const relievePayload = {
           staff_id: dutyModal.staffId,
           date: selectedDate,
