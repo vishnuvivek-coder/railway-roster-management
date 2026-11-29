@@ -2118,6 +2118,36 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
     await run('DELETE FROM ta_approvals WHERE month_year = ?', [monthYearStr]);
   }
 
+  try {
+    const dbNd = await all('SELECT * FROM non_daily_trains');
+    if (Array.isArray(dbNd)) {
+      dbNd.forEach((t: any) => {
+        if (!t.train_number) return;
+        const trKey = String(t.train_number).trim();
+        const tDays = parseInt(t.total_days, 10) === 3 ? 3 : 2;
+        const retTr = t.last_day_train_number ? String(t.last_day_train_number).trim() : (NON_DAILY_PAIRS_MAP[trKey]?.returnTrain || '');
+        if (NON_DAILY_PAIRS_MAP[trKey]) {
+          NON_DAILY_PAIRS_MAP[trKey].totalDays = tDays;
+          if (retTr) NON_DAILY_PAIRS_MAP[trKey].returnTrain = retTr;
+        } else {
+          NON_DAILY_PAIRS_MAP[trKey] = {
+            returnTrain: retTr,
+            serviceName: `${t.departure_station || 'GNT'}-${t.arrival_station || '---'} Non-Daily`,
+            from: t.departure_station || 'GNT',
+            via: '',
+            to: t.arrival_station || 'GNT',
+            depTime: t.departure_time || '',
+            retDepTime: '',
+            arrHqTime: t.arrival_time || '',
+            totalDays: tDays,
+            restTill: '',
+            coaches: t.coaches || 'SL / AC'
+          };
+        }
+      });
+    }
+  } catch (_) {}
+
   for (const staff of allStaff) {
     if (staff.name === '(VACANT)') continue;
     const category = catMap[staff.category_id];

@@ -11274,6 +11274,7 @@ export default function App() {
                                     <th style={{ width: '100px', textAlign: 'center' }}>Coach (1st day) ✏️</th>
                                     <th style={{ width: '130px', textAlign: 'center' }}>Train No (last day) ✏️</th>
                                     <th style={{ width: '100px', textAlign: 'center' }}>Coach (last day) ✏️</th>
+                                    <th style={{ width: '120px', textAlign: 'center' }}>Link Type 🔄</th>
                                     <th style={{ width: '120px' }}>Departure</th>
                                     <th style={{ width: '120px' }}>Arrival</th>
                                     <th style={{ width: '145px', textAlign: 'center' }}>Validity Window 📅</th>
@@ -11361,6 +11362,59 @@ export default function App() {
                                         <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'coaches', item.coaches || 'SL / AC', 'SL / AC', '75px', '#60a5fa')}</td>
                                         <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'last_day_train_number', item.last_day_train_number, '-', '85px', '#c084fc')}</td>
                                         <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'last_day_coaches', item.last_day_coaches || item.coaches || 'SL / AC', 'SL / AC', '75px', '#60a5fa')}</td>
+                                        <td style={{ textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                          {isAdmin ? (
+                                            <button
+                                              type="button"
+                                              onClick={async (e) => {
+                                                e.stopPropagation();
+                                                const nextDays = parseInt(item.total_days, 10) === 3 ? 2 : 3;
+                                                try {
+                                                  await fetch(`${API_BASE}/non-daily-trains/${item.id}`, {
+                                                    method: 'PATCH',
+                                                    headers: {
+                                                      'Content-Type': 'application/json',
+                                                      ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+                                                    },
+                                                    body: JSON.stringify({ total_days: nextDays })
+                                                  });
+                                                  fetchNonDailyTrains('ALL');
+                                                } catch (err) {
+                                                  console.error('Failed to toggle link duration:', err);
+                                                }
+                                              }}
+                                              title={`Click to switch to ${parseInt(item.total_days, 10) === 3 ? '2-Day Link' : '3-Day Link'}`}
+                                              style={{
+                                                background: parseInt(item.total_days, 10) === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                                color: parseInt(item.total_days, 10) === 3 ? '#c084fc' : '#60a5fa',
+                                                border: parseInt(item.total_days, 10) === 3 ? '1px solid #a855f7' : '1px solid #3b82f6',
+                                                borderRadius: '14px',
+                                                padding: '3px 9px',
+                                                fontSize: '0.75rem',
+                                                fontWeight: 800,
+                                                cursor: 'pointer',
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '4px',
+                                                transition: 'all 0.15s ease'
+                                              }}
+                                            >
+                                              <span>{parseInt(item.total_days, 10) === 3 ? '🌟' : '⚡'}</span>
+                                              <span>{parseInt(item.total_days, 10) === 3 ? '3-Day Link' : '2-Day Link'}</span>
+                                              <span style={{ fontSize: '0.65rem', opacity: 0.7 }}>⇄</span>
+                                            </button>
+                                          ) : (
+                                            <span className="badge" style={{
+                                              background: parseInt(item.total_days, 10) === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                              color: parseInt(item.total_days, 10) === 3 ? '#c084fc' : '#60a5fa',
+                                              border: parseInt(item.total_days, 10) === 3 ? '1px solid #a855f7' : '1px solid #3b82f6',
+                                              fontSize: '0.75rem',
+                                              fontWeight: 700
+                                            }}>
+                                              {parseInt(item.total_days, 10) === 3 ? '🌟 3-Day' : '⚡ 2-Day'}
+                                            </span>
+                                          )}
+                                        </td>
                                         <td style={{ verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                           <strong style={{ fontSize: '0.92rem', color: 'var(--color-text-primary)' }}>{item.departure_station || '-'}</strong>
                                           {item.departure_time && (
@@ -14803,6 +14857,7 @@ export default function App() {
                             <th style={{ width: '100px' }}>Coach (1st day) ✏️</th>
                             <th style={{ width: '130px' }}>Train No (last day) ✏️</th>
                             <th style={{ width: '100px' }}>Coach (last day) ✏️</th>
+                            <th style={{ width: '120px', textAlign: 'center' }}>Link Type 🔄</th>
                             <th style={{ width: '100px' }}>Departure</th>
                             <th style={{ width: '100px' }}>Arrival</th>
                             <th style={{ width: '170px' }}>Validity (JCO Dates)</th>
@@ -14865,6 +14920,59 @@ export default function App() {
                                   <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'coaches', item.coaches || 'SL / AC', 'SL / AC', '75px', '#60a5fa')}</td>
                                   <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'last_day_train_number', item.last_day_train_number, '-', '85px', '#c084fc')}</td>
                                   <td style={{ textAlign: 'center', verticalAlign: 'middle' }}>{renderInlineNonDailyCell(item, 'last_day_coaches', item.last_day_coaches || item.coaches || 'SL / AC', 'SL / AC', '75px', '#60a5fa')}</td>
+                                  <td style={{ textAlign: 'center', verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
+                                    {isAdmin ? (
+                                      <button
+                                        type="button"
+                                        onClick={async (e) => {
+                                          e.stopPropagation();
+                                          const nextDays = parseInt(item.total_days, 10) === 3 ? 2 : 3;
+                                          try {
+                                            await fetch(`${API_BASE}/non-daily-trains/${item.id}`, {
+                                              method: 'PATCH',
+                                              headers: {
+                                                'Content-Type': 'application/json',
+                                                ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+                                              },
+                                              body: JSON.stringify({ total_days: nextDays })
+                                            });
+                                            fetchNonDailyTrains('ALL');
+                                          } catch (err) {
+                                            console.error('Failed to toggle link duration:', err);
+                                          }
+                                        }}
+                                        title={`Click to switch to ${parseInt(item.total_days, 10) === 3 ? '2-Day Link' : '3-Day Link'}`}
+                                        style={{
+                                          background: parseInt(item.total_days, 10) === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                          color: parseInt(item.total_days, 10) === 3 ? '#c084fc' : '#60a5fa',
+                                          border: parseInt(item.total_days, 10) === 3 ? '1px solid #a855f7' : '1px solid #3b82f6',
+                                          borderRadius: '14px',
+                                          padding: '3px 9px',
+                                          fontSize: '0.75rem',
+                                          fontWeight: 800,
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '4px',
+                                          transition: 'all 0.15s ease'
+                                        }}
+                                      >
+                                        <span>{parseInt(item.total_days, 10) === 3 ? '🌟' : '⚡'}</span>
+                                        <span>{parseInt(item.total_days, 10) === 3 ? '3-Day Link' : '2-Day Link'}</span>
+                                        <span style={{ fontSize: '0.65rem', opacity: 0.7 }}>⇄</span>
+                                      </button>
+                                    ) : (
+                                      <span className="badge" style={{
+                                        background: parseInt(item.total_days, 10) === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                        color: parseInt(item.total_days, 10) === 3 ? '#c084fc' : '#60a5fa',
+                                        border: parseInt(item.total_days, 10) === 3 ? '1px solid #a855f7' : '1px solid #3b82f6',
+                                        fontSize: '0.75rem',
+                                        fontWeight: 700
+                                      }}>
+                                        {parseInt(item.total_days, 10) === 3 ? '🌟 3-Day' : '⚡ 2-Day'}
+                                      </span>
+                                    )}
+                                  </td>
                                   <td style={{ verticalAlign: 'middle', whiteSpace: 'nowrap' }}>
                                     <strong style={{ fontSize: '0.92rem', color: 'var(--color-text-primary)' }}>{item.departure_station || '-'}</strong>
                                     {item.departure_time && <span style={{ color: 'var(--color-text-secondary)', fontSize: '0.82rem', marginLeft: '5px', fontWeight: 600 }}>({item.departure_time})</span>}

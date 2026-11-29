@@ -3506,8 +3506,18 @@ export default function DutyEditModal({
                               justifyContent: 'center',
                               gap: '2px'
                             }}>
-                              <div style={{ fontWeight: 700, color: '#60a5fa' }}>
-                                Train {selectedNonDailyObj.train_number}{selectedNonDailyObj.last_day_train_number ? ` / ${selectedNonDailyObj.last_day_train_number}` : ''} ({selectedNonDailyObj.day_of_week})
+                              <div style={{ fontWeight: 700, color: '#60a5fa', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                <span>Train {selectedNonDailyObj.train_number}{selectedNonDailyObj.last_day_train_number ? ` / ${selectedNonDailyObj.last_day_train_number}` : ''} ({selectedNonDailyObj.day_of_week})</span>
+                                <span className="badge" style={{
+                                  background: parseInt(selectedNonDailyObj.total_days, 10) === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                                  color: parseInt(selectedNonDailyObj.total_days, 10) === 3 ? '#c084fc' : '#60a5fa',
+                                  border: parseInt(selectedNonDailyObj.total_days, 10) === 3 ? '1px solid #a855f7' : '1px solid #3b82f6',
+                                  fontSize: '0.68rem',
+                                  padding: '1px 6px',
+                                  fontWeight: 800
+                                }}>
+                                  {parseInt(selectedNonDailyObj.total_days, 10) === 3 ? '🌟 3-Day Link' : '⚡ 2-Day Link'}
+                                </span>
                               </div>
                               <div style={{ color: 'var(--color-text-secondary)' }}>
                                 Route: <strong>{selectedNonDailyObj.departure_station || '---'} ({selectedNonDailyObj.departure_time || '--:--'})</strong> → <strong>{selectedNonDailyObj.arrival_station || '---'} ({selectedNonDailyObj.arrival_time || '--:--'})</strong>

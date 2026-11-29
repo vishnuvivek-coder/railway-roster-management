@@ -29,6 +29,7 @@ export interface NonDailyTrainData {
   assigned_staff_name?: string | null;
   from_date?: string;
   to_date?: string;
+  total_days?: number;
   [key: string]: any;
 }
 
@@ -69,7 +70,8 @@ export default function NonDailyTrainModal({
     assigned_staff_id: '',
     assigned_staff_name: '',
     from_date: '',
-    to_date: ''
+    to_date: '',
+    total_days: 2
   });
 
   const [assignMode, setAssignMode] = useState<string>('REST'); // 'REST', 'LR', 'ALL', 'CUSTOM', 'NONE'
@@ -112,7 +114,8 @@ export default function NonDailyTrainModal({
         assigned_staff_id: staffIdStr,
         assigned_staff_name: trainData.assigned_staff_name || '',
         from_date: trainData.from_date || '',
-        to_date: trainData.to_date || ''
+        to_date: trainData.to_date || '',
+        total_days: trainData.total_days ? parseInt(trainData.total_days, 10) : 2
       });
 
       if (isRestStaff) {
@@ -141,7 +144,8 @@ export default function NonDailyTrainModal({
         assigned_staff_id: '',
         assigned_staff_name: '',
         from_date: '',
-        to_date: ''
+        to_date: '',
+        total_days: 2
       });
       setAssignMode(restStaffList.length > 0 ? 'REST' : 'LR');
     }
@@ -196,7 +200,8 @@ export default function NonDailyTrainModal({
           from_date: formData.from_date ? formData.from_date.trim() : null,
           to_date: formData.to_date ? formData.to_date.trim() : null,
           assigned_staff_id: formData.assigned_staff_id ? parseInt(formData.assigned_staff_id, 10) : null,
-          assigned_staff_name: formData.assigned_staff_name || null
+          assigned_staff_name: formData.assigned_staff_name || null,
+          total_days: formData.total_days === 3 ? 3 : 2
         })
       });
 
@@ -344,6 +349,77 @@ export default function NonDailyTrainModal({
               </select>
             </div>
 
+            {/* Link Duration: 2-Day Link or 3-Day Link */}
+            <div className="form-group" style={{ marginBottom: 0 }}>
+              <label className="form-label" style={{ fontWeight: 600, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span>Link Duration / Beat Type:</span>
+                <span className="badge" style={{
+                  background: formData.total_days === 3 ? 'rgba(168, 85, 247, 0.2)' : 'rgba(59, 130, 246, 0.2)',
+                  color: formData.total_days === 3 ? '#c084fc' : '#60a5fa',
+                  border: formData.total_days === 3 ? '1px solid #c084fc' : '1px solid #60a5fa',
+                  fontWeight: 700,
+                  fontSize: '0.78rem'
+                }}>
+                  {formData.total_days === 3 ? '🌟 3-Day Link (3-Day Beat)' : '⚡ 2-Day Link (2-Day Beat)'}
+                </span>
+              </label>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginTop: '6px' }}>
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, total_days: 2 })}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: formData.total_days !== 3 ? '2px solid #3b82f6' : '1px solid var(--border-glass)',
+                    background: formData.total_days !== 3 ? 'rgba(59, 130, 246, 0.15)' : 'rgba(255,255,255,0.02)',
+                    color: formData.total_days !== 3 ? '#93c5fd' : 'var(--color-text-secondary)',
+                    fontWeight: formData.total_days !== 3 ? 700 : 500,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    gap: '4px',
+                    textAlign: 'left'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
+                    <span>⚡</span>
+                    <strong>2-Day Link</strong>
+                  </div>
+                  <span style={{ fontSize: '0.74rem', opacity: 0.85 }}>
+                    Day 1 Outward ➔ Day 2 Return
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFormData({ ...formData, total_days: 3 })}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: '8px',
+                    border: formData.total_days === 3 ? '2px solid #a855f7' : '1px solid var(--border-glass)',
+                    background: formData.total_days === 3 ? 'rgba(168, 85, 247, 0.18)' : 'rgba(255,255,255,0.02)',
+                    color: formData.total_days === 3 ? '#d8b4fe' : 'var(--color-text-secondary)',
+                    fontWeight: formData.total_days === 3 ? 700 : 500,
+                    cursor: 'pointer',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    gap: '4px',
+                    textAlign: 'left'
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.9rem' }}>
+                    <span>🌟</span>
+                    <strong>3-Day Link</strong>
+                  </div>
+                  <span style={{ fontSize: '0.74rem', opacity: 0.85 }}>
+                    Day 1 Outward ➔ Day 2 Transit ➔ Day 3 Return
+                  </span>
+                </button>
+              </div>
+            </div>
+
             {/* 1st Day: Train No & Coaches */}
             <div style={{
               background: 'rgba(59, 130, 246, 0.08)',
@@ -381,17 +457,20 @@ export default function NonDailyTrainModal({
 
             {/* Last Day: Train No & Coaches */}
             <div style={{
-              background: 'rgba(168, 85, 247, 0.08)',
-              border: '1px solid rgba(168, 85, 247, 0.25)',
+              background: formData.total_days === 3 ? 'rgba(168, 85, 247, 0.12)' : 'rgba(168, 85, 247, 0.08)',
+              border: formData.total_days === 3 ? '1px solid rgba(168, 85, 247, 0.45)' : '1px solid rgba(168, 85, 247, 0.25)',
               borderRadius: '8px',
               padding: '12px'
             }}>
-              <div style={{ fontWeight: 700, fontSize: '0.85rem', color: '#c084fc', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span>Last Day / Return Train Details</span>
+              <div style={{ fontWeight: 700, fontSize: '0.85rem', color: '#c084fc', marginBottom: '8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                <span>{formData.total_days === 3 ? '3rd Day / Return Train Details (3-Day Link)' : '2nd Day / Return Train Details (2-Day Link)'}</span>
+                <span className="badge" style={{ fontSize: '0.7rem', padding: '1px 6px', background: formData.total_days === 3 ? '#a855f7' : '#3b82f6', color: '#fff' }}>
+                  {formData.total_days === 3 ? 'Day 3 Return' : 'Day 2 Return'}
+                </span>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Train No (last day):</label>
+                  <label className="form-label">{formData.total_days === 3 ? 'Train No (3rd day return):' : 'Train No (2nd day return):'}</label>
                   <input
                     type="text"
                     className="form-input"
@@ -401,7 +480,7 @@ export default function NonDailyTrainModal({
                   />
                 </div>
                 <div className="form-group" style={{ marginBottom: 0 }}>
-                  <label className="form-label">Coach (last day):</label>
+                  <label className="form-label">{formData.total_days === 3 ? 'Coach (3rd day return):' : 'Coach (2nd day return):'}</label>
                   <input
                     type="text"
                     className="form-input"

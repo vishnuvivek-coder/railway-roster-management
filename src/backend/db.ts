@@ -282,6 +282,8 @@ async function initDbInternal() {
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN last_day_coaches VARCHAR(100) DEFAULT 'SL / AC'"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN from_date DATE DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN to_date DATE DEFAULT NULL"); } catch (_) {}
+      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN total_days INT DEFAULT 2"); } catch (_) {}
+      try { await mysqlPool.query("UPDATE non_daily_trains SET total_days = 3 WHERE train_number IN ('22882', '17221', '17069', '17261')"); } catch (_) {}
       try {
         await mysqlPool.query(`
           CREATE TABLE IF NOT EXISTS general_summary_remittance (
@@ -1607,6 +1609,7 @@ async function initDbInternal() {
       remarks TEXT,
       assigned_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
       assigned_staff_name TEXT,
+      total_days INTEGER DEFAULT 2,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
   `);
@@ -1633,6 +1636,21 @@ async function initDbInternal() {
     await run(`ALTER TABLE non_daily_trains ADD COLUMN to_date TEXT`);
   } catch (e) {
     // Column already exists
+  }
+
+  try {
+    await run(`ALTER TABLE non_daily_trains ADD COLUMN total_days INTEGER DEFAULT 2`);
+  } catch (e) {
+    // Column already exists
+  }
+
+  try {
+    const known3Day = ['22882', '17221', '17069', '17261'];
+    for (const tr of known3Day) {
+      await run(`UPDATE non_daily_trains SET total_days = 3 WHERE train_number = ?`, [tr]);
+    }
+  } catch (e) {
+    // ignore
   }
 
   // Auto-populate well-known return train pairs for non-daily services if not already populated

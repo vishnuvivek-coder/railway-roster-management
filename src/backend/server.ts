@@ -160,6 +160,9 @@ app.get('/api/system/data-flow-map', (req, res) => {
 // Initialize Database on startup
 initDb().then(async () => {
   console.log('Database loaded and ready.');
+  try {
+    await syncNonDailyPairsMapFromDb();
+  } catch (_) {}
 
   // Start HTTP server immediately once database initialization succeeds
   // Bound to 0.0.0.0 and process.env.PORT so cloud hosting (Render) detects the open port immediately
@@ -1253,6 +1256,38 @@ const NON_DAILY_PAIRS_MAP = {
   '07197': { returnTrain: '07198', serviceName: 'CHZ-QLN-CHZ Spl (GNT-PER)', from: 'GNT', via: 'PER', to: 'GNT', depTime: '', retDepTime: '', arrHqTime: '06:00', totalDays: 2, restTill: '14:00', coaches: 'SL / AC' },
   '07199': { returnTrain: '07200', serviceName: 'CHZ-QLN-CHZ Spl (BZA-PER)', from: 'BZA', via: 'PER', to: 'BZA', depTime: '', retDepTime: '', arrHqTime: '06:00', totalDays: 2, restTill: '14:00', coaches: 'SL / AC' }
 };
+
+async function syncNonDailyPairsMapFromDb() {
+  try {
+    const dbTrains = await all('SELECT * FROM non_daily_trains');
+    if (Array.isArray(dbTrains)) {
+      for (const t of dbTrains) {
+        if (!t.train_number) continue;
+        const trKey = String(t.train_number).trim();
+        const tDays = parseInt(t.total_days, 10) === 3 ? 3 : 2;
+        const retTr = t.last_day_train_number ? String(t.last_day_train_number).trim() : (NON_DAILY_PAIRS_MAP[trKey]?.returnTrain || '');
+        if (NON_DAILY_PAIRS_MAP[trKey]) {
+          NON_DAILY_PAIRS_MAP[trKey].totalDays = tDays;
+          if (retTr) NON_DAILY_PAIRS_MAP[trKey].returnTrain = retTr;
+        } else {
+          NON_DAILY_PAIRS_MAP[trKey] = {
+            returnTrain: retTr,
+            serviceName: `${t.departure_station || 'GNT'}-${t.arrival_station || '---'} Non-Daily`,
+            from: t.departure_station || 'GNT',
+            via: '',
+            to: t.arrival_station || 'GNT',
+            depTime: t.departure_time || '',
+            retDepTime: '',
+            arrHqTime: t.arrival_time || '',
+            totalDays: tDays,
+            restTill: '',
+            coaches: t.coaches || 'SL / AC'
+          };
+        }
+      }
+    }
+  } catch (e) {}
+}
 
 function getMultiDayNonDailyMatch(trainCodeOrReason) {
   if (!trainCodeOrReason) return null;
@@ -5771,7 +5806,8 @@ app.post('/api/non-daily-trains', requireAdmin, async (req, res) => {
     assigned_staff_id,
     assigned_staff_name,
     from_date,
-    to_date
+    to_date,
+    total_days
   } = req.body;
   if (!day_of_week || !train_number) {
     return res.status(400).json({ error: 'Day of week and Train number are required' });
@@ -5779,11 +5815,12 @@ app.post('/api/non-daily-trains', requireAdmin, async (req, res) => {
   try {
     const cleanFromDate = from_date ? String(from_date).trim() : null;
     const cleanToDate = to_date ? String(to_date).trim() : null;
+    const cleanTotalDays = total_days !== undefined ? (parseInt(total_days, 10) === 3 ? 3 : 2) : 2;
 
     const result = await run(
       `INSERT INTO non_daily_trains 
-       (day_of_week, train_number, last_day_train_number, departure_station, departure_time, arrival_station, arrival_time, coaches, last_day_coaches, remarks, assigned_staff_id, assigned_staff_name, from_date, to_date)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (day_of_week, train_number, last_day_train_number, departure_station, departure_time, arrival_station, arrival_time, coaches, last_day_coaches, remarks, assigned_staff_id, assigned_staff_name, from_date, to_date, total_days)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         day_of_week.toUpperCase(),
         train_number,
@@ -5798,13 +5835,15 @@ app.post('/api/non-daily-trains', requireAdmin, async (req, res) => {
         assigned_staff_id || null,
         assigned_staff_name || null,
         cleanFromDate,
-        cleanToDate
+        cleanToDate,
+        cleanTotalDays
       ]
     );
+    await syncNonDailyPairsMapFromDb();
     await logAudit(
       'Admin',
       'ADD_NON_DAILY_TRAIN',
-      `Added non-daily train ${train_number}${last_day_train_number ? '/' + last_day_train_number : ''} for ${day_of_week}${cleanFromDate && cleanToDate ? ' (Valid: ' + cleanFromDate + ' to ' + cleanToDate + ')' : ''}`
+      `Added non-daily train ${train_number}${last_day_train_number ? '/' + last_day_train_number : ''} for ${day_of_week} (${cleanTotalDays}-day link)${cleanFromDate && cleanToDate ? ' (Valid: ' + cleanFromDate + ' to ' + cleanToDate + ')' : ''}`
     );
     res.json({ id: result.lastID, message: 'Non-daily train added successfully' });
   } catch (err) {
@@ -5837,12 +5876,14 @@ app.put('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
     assigned_staff_id,
     assigned_staff_name,
     from_date,
-    to_date
+    to_date,
+    total_days
   } = req.body;
   try {
     const existingTrain = await get('SELECT * FROM non_daily_trains WHERE id = ?', [id]);
     if (!existingTrain) return res.status(404).json({ error: 'Non-daily train not found' });
     const oldTrainNo = existingTrain.train_number;
+    const cleanTotalDays = total_days !== undefined ? (parseInt(total_days, 10) === 3 ? 3 : 2) : (existingTrain.total_days || 2);
 
     await run(
       `UPDATE non_daily_trains
@@ -5859,7 +5900,8 @@ app.put('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
            assigned_staff_id = ?,
            assigned_staff_name = ?,
            from_date = ?,
-           to_date = ?
+           to_date = ?,
+           total_days = ?
        WHERE id = ?`,
       [
         day_of_week ? day_of_week.toUpperCase() : (day_of_week === null ? null : existingTrain.day_of_week),
@@ -5876,6 +5918,7 @@ app.put('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
         assigned_staff_name !== undefined ? assigned_staff_name : existingTrain.assigned_staff_name,
         from_date !== undefined ? (from_date ? String(from_date).trim() : null) : existingTrain.from_date,
         to_date !== undefined ? (to_date ? String(to_date).trim() : null) : existingTrain.to_date,
+        cleanTotalDays,
         id
       ]
     );
@@ -5884,7 +5927,8 @@ app.put('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
       await run('UPDATE overrides SET extra_train_no = ? WHERE extra_train_no = ?', [train_number, oldTrainNo]);
     }
 
-    await logAudit('Admin', 'UPDATE_NON_DAILY_TRAIN', `Updated non-daily train ID ${id} (${oldTrainNo} ➔ ${train_number || oldTrainNo})`);
+    await syncNonDailyPairsMapFromDb();
+    await logAudit('Admin', 'UPDATE_NON_DAILY_TRAIN', `Updated non-daily train ID ${id} (${oldTrainNo} ➔ ${train_number || oldTrainNo}, ${cleanTotalDays}-day link)`);
 
     // Sync with LR sheet if assigned staff is Category 4
     if (assigned_staff_id) {
@@ -5924,6 +5968,7 @@ app.patch('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
     const newRemarks = updates.remarks !== undefined ? updates.remarks : existingTrain.remarks;
     const newFromDate = updates.from_date !== undefined ? (updates.from_date ? String(updates.from_date).trim() : null) : existingTrain.from_date;
     const newToDate = updates.to_date !== undefined ? (updates.to_date ? String(updates.to_date).trim() : null) : existingTrain.to_date;
+    const newTotalDays = updates.total_days !== undefined ? (parseInt(updates.total_days, 10) === 3 ? 3 : 2) : (existingTrain.total_days || 2);
 
     await run(
       `UPDATE non_daily_trains
@@ -5933,16 +5978,18 @@ app.patch('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
            last_day_coaches = ?,
            remarks = ?,
            from_date = ?,
-           to_date = ?
+           to_date = ?,
+           total_days = ?
        WHERE id = ?`,
-      [new1stTrain, newLastTrain, new1stCoach, newLastCoach, newRemarks, newFromDate, newToDate, id]
+      [new1stTrain, newLastTrain, new1stCoach, newLastCoach, newRemarks, newFromDate, newToDate, newTotalDays, id]
     );
 
     if (updates.train_number && existingTrain.train_number && existingTrain.train_number !== updates.train_number) {
       await run('UPDATE overrides SET extra_train_no = ? WHERE extra_train_no = ?', [updates.train_number, existingTrain.train_number]);
     }
 
-    await logAudit('Admin', 'PATCH_NON_DAILY_TRAIN', `Quick-edited non-daily train ID ${id}`);
+    await syncNonDailyPairsMapFromDb();
+    await logAudit('Admin', 'PATCH_NON_DAILY_TRAIN', `Quick-edited non-daily train ID ${id} (${newTotalDays}-day link)`);
     res.json({ message: 'Non-daily train updated successfully' });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -5963,6 +6010,7 @@ app.delete('/api/non-daily-trains/:id', requireAdmin, async (req, res) => {
   try {
     const train = await get('SELECT * FROM non_daily_trains WHERE id = ?', [id]);
     await run('DELETE FROM non_daily_trains WHERE id = ?', [id]);
+    await syncNonDailyPairsMapFromDb();
     await logAudit('Admin', 'DELETE_NON_DAILY_TRAIN', `Deleted non-daily train ${train?.train_number} for ${train?.day_of_week}`);
     res.json({ message: 'Non-daily train deleted successfully' });
   } catch (err) {
