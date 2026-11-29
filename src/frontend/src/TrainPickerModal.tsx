@@ -35,9 +35,41 @@ export interface TrainPickerModalProps {
   onSuccess: (msg: string) => void;
 }
 
-// Global in-memory cache so trains are fetched once and available instantly
+const DEFAULT_STANDARD_DUTIES: TrainPickerItem[] = [
+  { id: 'duty_rest', type: 'REST', category_name: 'Rest', label: '🛌 Weekly Rest / Off', search_key: 'rest off weekly' },
+  { id: 'duty_available', type: 'AVAILABLE', category_name: 'Available', label: '🏢 Available at HQ (Spare GNT)', search_key: 'available spare hq gnt' },
+  { id: 'duty_cl', type: 'LEAVE', leave_type: 'CL', category_name: 'Leave', label: '📝 Casual Leave (CL)', search_key: 'cl casual leave' },
+  { id: 'duty_lap', type: 'LEAVE', leave_type: 'LAP', category_name: 'Leave', label: '📝 Leave on Average Pay (LAP)', search_key: 'lap leave average pay' },
+  { id: 'duty_sick', type: 'LEAVE', leave_type: 'SICK', category_name: 'Leave', label: '🏥 Sick Leave (SICK)', search_key: 'sick medical leave' }
+];
+
+// Global in-memory cache so trains are fetched eagerly and available instantly
 let cachedTrainData: { regular_links: TrainPickerItem[]; non_daily_trains: TrainPickerItem[]; standard_duties: TrainPickerItem[] } | null = null;
 let trainDataFetchPromise: Promise<any> | null = null;
+
+const prefetchTrains = () => {
+  if (typeof window === 'undefined') return;
+  if (cachedTrainData || trainDataFetchPromise) return;
+  const token = localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '';
+  trainDataFetchPromise = fetch('/api/trains/searchable-list', {
+    headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+  })
+    .then(r => r.ok ? r.json() : null)
+    .then(data => {
+      if (data) {
+        cachedTrainData = {
+          regular_links: data.regular_links || [],
+          non_daily_trains: data.non_daily_trains || [],
+          standard_duties: (data.standard_duties && data.standard_duties.length > 0) ? data.standard_duties : DEFAULT_STANDARD_DUTIES
+        };
+      }
+      return cachedTrainData;
+    })
+    .catch(() => null);
+};
+
+// Start eager prefetch on module import
+prefetchTrains();
 
 export default function TrainPickerModal({
   isOpen,
@@ -60,7 +92,7 @@ export default function TrainPickerModal({
   
   const [regularLinks, setRegularLinks] = useState<TrainPickerItem[]>(cachedTrainData?.regular_links || []);
   const [nonDailyTrains, setNonDailyTrains] = useState<TrainPickerItem[]>(cachedTrainData?.non_daily_trains || []);
-  const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>(cachedTrainData?.standard_duties || []);
+  const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>(cachedTrainData?.standard_duties || DEFAULT_STANDARD_DUTIES);
 
   // Selected item state
   const [selectedItem, setSelectedItem] = useState<TrainPickerItem | null>(null);
@@ -95,47 +127,33 @@ export default function TrainPickerModal({
       return;
     }
 
-    setLoading(true);
-
     if (!trainDataFetchPromise) {
-      trainDataFetchPromise = fetch('/api/trains/searchable-list', {
-        headers: effectiveAuthToken ? { 'Authorization': `Bearer ${effectiveAuthToken}` } : {}
-      })
-        .then(res => {
-          if (!res.ok) throw new Error(`HTTP ${res.status} failed to fetch train list`);
-          return res.json();
-        })
-        .then(data => {
-          cachedTrainData = {
-            regular_links: data.regular_links || [],
-            non_daily_trains: data.non_daily_trains || [],
-            standard_duties: data.standard_duties || []
-          };
-          trainDataFetchPromise = null;
-          return cachedTrainData;
-        })
-        .catch(err => {
-          trainDataFetchPromise = null;
-          throw err;
-        });
+      prefetchTrains();
     }
 
-    trainDataFetchPromise
-      .then(data => {
-        setRegularLinks(data.regular_links || []);
-        setNonDailyTrains(data.non_daily_trains || []);
-        setStandardDuties(data.standard_duties || []);
-      })
-      .catch(err => {
-        console.error('Error fetching trains:', err);
-        setErrorMsg('Failed to load train schedule database. You can still enter custom train details.');
-      })
-      .finally(() => {
-        setLoading(false);
-        setTimeout(() => {
-          searchInputRef.current?.focus();
-        }, 50);
-      });
+    if (trainDataFetchPromise) {
+      setLoading(true);
+      trainDataFetchPromise
+        .then(data => {
+          if (data) {
+            setRegularLinks(data.regular_links || []);
+            setNonDailyTrains(data.non_daily_trains || []);
+            setStandardDuties(data.standard_duties || DEFAULT_STANDARD_DUTIES);
+          }
+        })
+        .catch(err => {
+          console.error('Error fetching trains:', err);
+          setErrorMsg('Failed to load train schedule database. You can still enter custom train details.');
+        })
+        .finally(() => {
+          setLoading(false);
+          setTimeout(() => {
+            searchInputRef.current?.focus();
+          }, 50);
+        });
+    } else {
+      setLoading(false);
+    }
   }, [isOpen]);
 
   // Format date display
