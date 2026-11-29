@@ -344,6 +344,12 @@ function getDutyRowsForTrain(trainStr, allLinks = [], dateStr = null, preferredC
   if (!trainStr || isRestString(trainStr)) return [];
   const clean = String(trainStr).trim();
 
+  // If clean contains compound train code (e.g. 20630/12604, 17262/12734, 67230/17225), try resolveDutyCodeToRows first
+  if (clean.includes('/') || clean.includes(',') || extractTrainNumbers(clean).length > 1) {
+    const resolvedCompound = resolveDutyCodeToRows(clean);
+    if (resolvedCompound && resolvedCompound.length > 0) return resolvedCompound;
+  }
+
   // 1. Check if any link matches this train number (prefer preferredCategoryId first, exclude dummy category 4 links)
   const matchesTrain = (l) =>
     l.category_id !== 4 &&
