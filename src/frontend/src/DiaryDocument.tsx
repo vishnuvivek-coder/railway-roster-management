@@ -299,7 +299,7 @@ export default function DiaryDocument({
         }
       })
       .catch(console.error);
-  }, [selectedCatId, categories, authToken]);
+  }, [selectedCatId, categories?.length, authToken]);
 
   // Sorted candidate staff strictly in Alphabetical Order (A to Z by Name)
   const sortedStaffList = React.useMemo(() => {

@@ -35,6 +35,10 @@ export interface TrainPickerModalProps {
   onSuccess: (msg: string) => void;
 }
 
+// Global in-memory cache so trains are fetched once and available instantly
+let cachedTrainData: { regular_links: TrainPickerItem[]; non_daily_trains: TrainPickerItem[]; standard_duties: TrainPickerItem[] } | null = null;
+let trainDataFetchPromise: Promise<any> | null = null;
+
 export default function TrainPickerModal({
   isOpen,
   onClose,
@@ -48,15 +52,15 @@ export default function TrainPickerModal({
   isAdmin = false,
   onSuccess
 }: TrainPickerModalProps) {
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(!cachedTrainData);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [activeCategory, setActiveCategory] = useState<'ALL' | 'REGULAR' | 'NON_DAILY' | 'STANDARDS' | 'CUSTOM'>('ALL');
   
-  const [regularLinks, setRegularLinks] = useState<TrainPickerItem[]>([]);
-  const [nonDailyTrains, setNonDailyTrains] = useState<TrainPickerItem[]>([]);
-  const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>([]);
+  const [regularLinks, setRegularLinks] = useState<TrainPickerItem[]>(cachedTrainData?.regular_links || []);
+  const [nonDailyTrains, setNonDailyTrains] = useState<TrainPickerItem[]>(cachedTrainData?.non_daily_trains || []);
+  const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>(cachedTrainData?.standard_duties || []);
 
   // Selected item state
   const [selectedItem, setSelectedItem] = useState<TrainPickerItem | null>(null);
@@ -75,19 +79,48 @@ export default function TrainPickerModal({
   // Load train list on mount / open
   useEffect(() => {
     if (!isOpen) return;
-    setLoading(true);
     setErrorMsg('');
     setSelectedItem(null);
     setSearchQuery('');
     setActiveCategory('ALL');
 
-    fetch('/api/trains/searchable-list', {
-      headers: effectiveAuthToken ? { 'Authorization': `Bearer ${effectiveAuthToken}` } : {}
-    })
-      .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status} failed to fetch train list`);
-        return res.json();
+    if (cachedTrainData) {
+      setRegularLinks(cachedTrainData.regular_links);
+      setNonDailyTrains(cachedTrainData.non_daily_trains);
+      setStandardDuties(cachedTrainData.standard_duties);
+      setLoading(false);
+      setTimeout(() => {
+        searchInputRef.current?.focus();
+      }, 50);
+      return;
+    }
+
+    setLoading(true);
+
+    if (!trainDataFetchPromise) {
+      trainDataFetchPromise = fetch('/api/trains/searchable-list', {
+        headers: effectiveAuthToken ? { 'Authorization': `Bearer ${effectiveAuthToken}` } : {}
       })
+        .then(res => {
+          if (!res.ok) throw new Error(`HTTP ${res.status} failed to fetch train list`);
+          return res.json();
+        })
+        .then(data => {
+          cachedTrainData = {
+            regular_links: data.regular_links || [],
+            non_daily_trains: data.non_daily_trains || [],
+            standard_duties: data.standard_duties || []
+          };
+          trainDataFetchPromise = null;
+          return cachedTrainData;
+        })
+        .catch(err => {
+          trainDataFetchPromise = null;
+          throw err;
+        });
+    }
+
+    trainDataFetchPromise
       .then(data => {
         setRegularLinks(data.regular_links || []);
         setNonDailyTrains(data.non_daily_trains || []);
@@ -101,9 +134,9 @@ export default function TrainPickerModal({
         setLoading(false);
         setTimeout(() => {
           searchInputRef.current?.focus();
-        }, 100);
+        }, 50);
       });
-  }, [isOpen, effectiveAuthToken]);
+  }, [isOpen]);
 
   // Format date display
   const dateFormatted = useMemo(() => {
@@ -608,7 +641,7 @@ export default function TrainPickerModal({
           ) : (
             /* Train Cards Grid */
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '8px' }}>
-              {filteredItems.map((item) => {
+              {filteredItems.slice(0, 100).map((item) => {
                 const isSelected = selectedItem?.id === item.id;
                 const isNonDaily = item.type === 'NON_DAILY';
                 const isRest = item.type === 'REST';
