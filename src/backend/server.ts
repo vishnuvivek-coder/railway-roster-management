@@ -6103,7 +6103,7 @@ app.post('/api/overrides', requireAdmin, async (req, res) => {
 //   • Auto-Syncs To   : muster_records, lr_sheet_records, ta_approvals, ta_entries, nda_entries, diary_entries, daily_earnings_entries, duty_register, audit_logs
 //   • Summary         : Primary endpoint when changing any staff duty, marking Leave/Rest/Spare, assigning a substitute (LR/Spare), or assigning extra/advance trains. Saves to `overrides` and cascades to Muster, LR Sheet, TA, NDA, Diary, Daily Earnings, and Audit Logs.
 // ============================================================================
-app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
+app.post('/api/duty/change-status', authenticateToken, requireAdminOrSelfStaff('staff_id'), async (req, res) => {
   const {
     staff_id,
     date,
@@ -6194,6 +6194,10 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
         pendingTaTasks.set(`${y}_${m}_${numId}`, { year: y, month: m, staffId: numId });
       }
     };
+
+    const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
+    const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staff.name || 'Employee');
+    const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staff.name} (PF: ${req.user?.username || staff.pf_no || ''})`;
 
     const txResult = await withTransaction(async () => {
       // Determine dates array to update (supports single date or date range)
@@ -6299,17 +6303,18 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
         }
 
         const logMsg = action === 'CANCEL_LEAVE'
-          ? `Cancelled leave for ${staff.name} between ${datesToProcess[0]} and ${datesToProcess[datesToProcess.length - 1]} and restored cyclic duty`
-          : `Reset duty status and muster records for ${staff.name} between ${datesToProcess[0]} and ${datesToProcess[datesToProcess.length - 1]} to cyclic roster`;
+          ? `Cancelled leave for ${staff.name} between ${datesToProcess[0]} and ${datesToProcess[datesToProcess.length - 1]} and restored cyclic duty - ${editorSuffix}`
+          : `Reset duty status and muster records for ${staff.name} between ${datesToProcess[0]} and ${datesToProcess[datesToProcess.length - 1]} to cyclic roster - ${editorSuffix}`;
 
         const undoData = {
           action,
           staff_id,
           staff_name: staff.name,
           dates: datesToProcess,
-          snapshots: undoSnapshots
+          snapshots: undoSnapshots,
+          edited_by: editorSuffix
         };
-        await logAudit('Admin', action === 'CANCEL_LEAVE' ? 'CANCEL_LEAVE' : 'RESET_DUTY', logMsg, undoData);
+        await logAudit(actorRole, action === 'CANCEL_LEAVE' ? 'CANCEL_LEAVE' : 'RESET_DUTY', logMsg, undoData);
 
         const userMsg = action === 'CANCEL_LEAVE'
           ? `Leave cancelled successfully. ${staff.name} returned to original cyclic link duty!`
@@ -6443,17 +6448,18 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
           }
         }
 
-        const auditMsg = replacement_staff_id
+        const auditMsg = (replacement_staff_id
           ? `Removed wrong allotment for ${staff.name} on ${date} and replaced with ${replacement_name || 'selected employee'}`
-          : `Removed wrong allotment for ${staff.name} on ${date}`;
+          : `Removed wrong allotment for ${staff.name} on ${date}`) + ` - ${editorSuffix}`;
 
-        await logAudit('Admin', 'WRONG_ALLOTMENT', auditMsg, {
+        await logAudit(actorRole, 'WRONG_ALLOTMENT', auditMsg, {
           staff_id,
           staff_name: staff.name,
           action: 'WRONG_ALLOTMENT',
           subAction,
           replacement_staff_id,
-          snapshots: undoSnapshots
+          snapshots: undoSnapshots,
+          edited_by: editorSuffix
         });
 
         const returnMsg = replacement_staff_id
@@ -7094,10 +7100,10 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
         };
         setImmediate(() => {
           logAudit(
-            'Admin',
+            actorRole,
             `STAFF_${action}`,
-            `Marked ${staff.name} as ${action}${dayWiseSummary || ` (${effectiveLeaveType})`} on ${dateRangeStr}. Replacement: ${finalSubstituteName || 'None'}. Reason: ${reason || action}.${multiDaySetNotice ? ' ' + multiDaySetNotice : ''} Updated Muster Sheet.`,
-            undoData
+            `Marked ${staff.name} as ${action}${dayWiseSummary || ` (${effectiveLeaveType})`} on ${dateRangeStr}. Replacement: ${finalSubstituteName || 'None'}. Reason: ${reason || action}.${multiDaySetNotice ? ' ' + multiDaySetNotice : ''} Updated Muster Sheet. - ${editorSuffix}`,
+            { ...undoData, edited_by: editorSuffix }
           ).catch(() => {});
         });
 
@@ -7136,9 +7142,13 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
           ? (reason || `Booked to Link #${targetLink} (Morning Link #${originalLink} kept intact)`)
           : (reason || `Changed to Link ${targetLink === null ? 'REST' : targetLink}`);
 
+        const effTrainOut = req.body.train_out || null;
+        const effTrainReturn = req.body.train_return || null;
+        const effDutyLabel = req.body.duty_label || (effTrainOut ? (effTrainOut + (effTrainReturn ? ` / ${effTrainReturn}` : '')) : null);
+
         await run(
           `INSERT INTO overrides (staff_id, date, original_link_number, overridden_link_number, status, substitute_staff_id, substitute_name, reason, target_category_id, train_out, coach_out, train_return, coach_return, duty_label, shifted_from_link, shifted_from_train)
-         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, NULL, NULL, NULL, NULL, NULL, ?, ?)
+         VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?)
          ON CONFLICT(staff_id, date) DO UPDATE SET
            overridden_link_number = excluded.overridden_link_number,
            status = excluded.status,
@@ -7153,11 +7163,9 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
            target_category_id = excluded.target_category_id,
            shifted_from_link = excluded.shifted_from_link,
            shifted_from_train = excluded.shifted_from_train,
-           train_out = NULL,
-           coach_out = NULL,
-           train_return = NULL,
-           coach_return = NULL,
-           duty_label = NULL`,
+           train_out = excluded.train_out,
+           train_return = excluded.train_return,
+           duty_label = excluded.duty_label`,
           [
             staff_id,
             date,
@@ -7166,6 +7174,9 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
             linkStatus,
             bookingReason,
             resolvedTargetCat,
+            effTrainOut,
+            effTrainReturn,
+            effDutyLabel,
             preserveOriginalLink ? null : (originalLink || null),
             preserveOriginalLink ? null : (staff.train_out || null)
           ]
@@ -7342,14 +7353,18 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
           previous_muster: existingMuster || null
         };
 
+        const workedTrainDesc = req.body.train_out
+          ? `Train ${req.body.train_out}${req.body.train_return ? ` / ${req.body.train_return}` : ''}`
+          : (targetLink === null ? 'REST' : `Link ${targetLink}`);
+
         await logAudit(
-          'Admin',
+          actorRole,
           'CHANGED_LINK',
-          `Changed link for ${staff.name} on ${date} from Link ${originalLink} to ${targetLink === null ? 'REST' : `Link ${targetLink}`} (Category ${resolvedTargetCat}). Reason: ${reason}`,
-          undoData
+          `Changed link for ${staff.name} on ${date} from Link ${originalLink} to ${workedTrainDesc} (Category ${resolvedTargetCat}). Reason: ${reason || 'Duty updated'} - ${editorSuffix}`,
+          { ...undoData, edited_by: editorSuffix }
         );
 
-        return res.json({ success: true, message: `Changed link for ${staff.name} to ${targetLink === null ? 'REST' : `Link ${targetLink}`} and updated Muster Sheet` });
+        return res.json({ success: true, message: `Changed link for ${staff.name} to ${workedTrainDesc} and updated Muster Sheet` });
       }
 
       if (action === 'AVAILABLE_FOR_BOOKING' || action === 'REPORTED_FIT' || action === 'MARK_AVAILABLE' || action === 'REMOVE_FROM_LINK' || action === 'REMOVE') {
@@ -7406,10 +7421,10 @@ app.post('/api/duty/change-status', requireAdmin, async (req, res) => {
         };
 
         await logAudit(
-          'Admin',
+          actorRole,
           'REMOVE_FROM_LINK',
-          `Removed ${staff.name} from Link #${originalLink} on ${date}. Marked Available for Booking at HQ. Reason: ${reason || 'Available for other duty'}`,
-          undoData
+          `Removed ${staff.name} from Link #${originalLink} on ${date}. Marked Available for Booking at HQ. Reason: ${reason || 'Available for other duty'} - ${editorSuffix}`,
+          { ...undoData, edited_by: editorSuffix }
         );
 
         return res.json({
@@ -9655,7 +9670,7 @@ app.post('/api/duty/drag-assign-train', requireAdmin, async (req, res) => {
 //   • Auto-Syncs To   : muster_records, lr_sheet_records, ta_approvals, ta_entries, nda_entries, diary_entries, daily_earnings_entries, audit_logs
 //   • Summary         : Assigns a non-daily train to a staff member on a date, writes to `non_daily_assignments` and `overrides`, and updates Muster, TA, NDA, Diary, and Earnings.
 // ============================================================================
-app.post('/api/duty/assign-non-daily-train', requireAdmin, async (req, res) => {
+app.post('/api/duty/assign-non-daily-train', authenticateToken, requireAdminOrSelfStaff('staff_id'), async (req, res) => {
   const { staff_id, date, non_daily_train_id, train_number, source_link, keep_link_intact } = req.body;
   if (!staff_id || !date || (!non_daily_train_id && !train_number)) {
     return res.status(400).json({ error: 'staff_id, date, and train_number or non_daily_train_id are required' });
@@ -9876,6 +9891,10 @@ app.post('/api/duty/assign-non-daily-train', requireAdmin, async (req, res) => {
       }
     }
 
+    const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
+    const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staff.name || 'Employee');
+    const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staff.name} (PF: ${req.user?.username || staff.pf_no || ''})`;
+
     const undoData = {
       action: 'ASSIGN_NON_DAILY_TRAIN',
       staff_id: staff.id,
@@ -9883,10 +9902,11 @@ app.post('/api/duty/assign-non-daily-train', requireAdmin, async (req, res) => {
       date,
       train_number: finalTrainNo,
       previous_override: existingOverride || null,
-      previous_muster: existingMuster || null
+      previous_muster: existingMuster || null,
+      edited_by: editorSuffix
     };
 
-    await logAudit('Admin', 'ASSIGN_NON_DAILY_TRAIN', `Assigned ${staff.name} to Non-Daily Train ${finalTrainNo} on ${date}`, undoData);
+    await logAudit(actorRole, 'ASSIGN_NON_DAILY_TRAIN', `Assigned ${staff.name} to Non-Daily Train ${finalTrainNo} on ${date} - ${editorSuffix}`, undoData);
 
     res.json({
       success: true,
@@ -9994,6 +10014,307 @@ app.post('/api/duty/unassign-non-daily-train', requireAdmin, async (req, res) =>
     res.json({ success: true, message: 'Unassigned staff from non-daily train successfully' });
   } catch (err) {
     console.error('Error in unassign-non-daily-train:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// [ENDPOINT DATA-FLOW] GET /api/trains/searchable-list
+//   • Module          : Daily Summary & Train Picker
+//   • Frontend Caller : TrainPickerModal.tsx, DiaryDocument.tsx, App.tsx
+//   • Reads From DB   : links, categories, non_daily_trains
+//   • Saves To DB     : None (Read-Only)
+//   • Summary         : Provides a consolidated list of all regular cyclic links, non-daily trains, and standard duty options for searching and duty selection.
+// ============================================================================
+app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
+  try {
+    const links = await all(`
+      SELECT l.id, l.category_id, l.link_number, l.train_numbers, l.from_station, l.to_station, 
+             c.name as category_name
+      FROM links l
+      LEFT JOIN categories c ON l.category_id = c.id
+      WHERE (l.status = 'published' OR l.status IS NULL OR l.status = '') 
+        AND (l.status != 'draft')
+        AND (l.link_set_id IS NULL OR l.link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
+      ORDER BY l.category_id, CAST(l.link_number AS SIGNED) ASC, l.link_number ASC
+    `);
+
+    const nonDaily = await all('SELECT * FROM non_daily_trains ORDER BY train_number ASC');
+
+    const regularItems = (links || []).map((l: any) => {
+      const trainParts = String(l.train_numbers || '').split(/[\/,]/).map((s: string) => s.trim()).filter(Boolean);
+      const trainOut = trainParts[0] || '';
+      const trainReturn = trainParts[1] || '';
+      const catLabel = l.category_id === 1 ? 'COR (AC Coaches)' : 'Sleeper (SL Coaches)';
+      return {
+        id: `link_${l.category_id}_${l.link_number}`,
+        type: 'REGULAR_LINK',
+        category_id: l.category_id,
+        category_name: catLabel,
+        link_number: l.link_number,
+        train_numbers: l.train_numbers || '',
+        train_out: trainOut,
+        train_return: trainReturn,
+        from_station: l.from_station || 'GNT',
+        to_station: l.to_station || '',
+        dep_time: l.dep_time || '',
+        arr_time: l.arr_time || '',
+        label: `Link #${l.link_number} • Tr. ${l.train_numbers || '---'} (${l.from_station || 'GNT'} ➔ ${l.to_station || ''})`,
+        search_key: `${l.link_number} ${l.train_numbers} ${l.from_station} ${l.to_station} ${catLabel}`.toLowerCase()
+      };
+    });
+
+    const nonDailyItems = (nonDaily || []).map((nd: any) => {
+      const days = nd.total_days === 3 ? 3 : 2;
+      return {
+        id: `nondaily_${nd.id}`,
+        type: 'NON_DAILY',
+        non_daily_id: nd.id,
+        category_id: null,
+        category_name: `Non-Daily (${days}-Day Link)`,
+        link_number: null,
+        train_numbers: `${nd.train_number}${nd.last_day_train_number ? ' / ' + nd.last_day_train_number : ''}`,
+        train_out: nd.train_number,
+        train_return: nd.last_day_train_number || '',
+        from_station: nd.departure_station || 'GNT',
+        to_station: nd.arrival_station || '',
+        dep_time: nd.departure_time || '',
+        arr_time: nd.arrival_time || '',
+        total_days: days,
+        day_of_week: nd.day_of_week,
+        label: `Tr. ${nd.train_number}${nd.last_day_train_number ? ' / ' + nd.last_day_train_number : ''} • Non-Daily (${days}-Day Link) (${nd.departure_station || 'GNT'} ➔ ${nd.arrival_station || ''}) [${nd.day_of_week || 'WEEKLY'}]`,
+        search_key: `${nd.train_number} ${nd.last_day_train_number || ''} ${nd.departure_station} ${nd.arrival_station} ${nd.day_of_week} non daily`.toLowerCase()
+      };
+    });
+
+    const standardItems = [
+      {
+        id: 'duty_rest',
+        type: 'REST',
+        category_name: 'Rest',
+        label: '🛌 Weekly Rest / Off',
+        search_key: 'rest off weekly'
+      },
+      {
+        id: 'duty_available',
+        type: 'AVAILABLE',
+        category_name: 'Available',
+        label: '🏢 Available at HQ (Spare GNT)',
+        search_key: 'available spare hq gnt'
+      },
+      {
+        id: 'duty_cl',
+        type: 'LEAVE',
+        leave_type: 'CL',
+        category_name: 'Leave',
+        label: '📝 Casual Leave (CL)',
+        search_key: 'cl casual leave'
+      },
+      {
+        id: 'duty_lap',
+        type: 'LEAVE',
+        leave_type: 'LAP',
+        category_name: 'Leave',
+        label: '📝 Leave on Average Pay (LAP)',
+        search_key: 'lap leave average pay'
+      },
+      {
+        id: 'duty_sick',
+        type: 'LEAVE',
+        leave_type: 'SICK',
+        category_name: 'Leave',
+        label: '🏥 Sick Leave (SICK)',
+        search_key: 'sick medical leave'
+      }
+    ];
+
+    res.json({
+      success: true,
+      regular_links: regularItems,
+      non_daily_trains: nonDailyItems,
+      standard_duties: standardItems
+    });
+  } catch (err: any) {
+    console.error('Error fetching searchable trains:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ============================================================================
+// [ENDPOINT DATA-FLOW] POST /api/duty/self-edit-duty
+//   • Module          : Daily Summary & Train Selection (Employee Self-Service & Admin)
+//   • Frontend Caller : TrainPickerModal.tsx / DiaryDocument.tsx / App.tsx
+//   • Reads From DB   : staff, categories, overrides, muster_records
+//   • Saves To DB     : overrides, muster_records
+//   • Auto-Syncs To   : muster_records, lr_sheet_records, ta_approvals, ta_entries, nda_entries, diary_entries, daily_earnings_entries, audit_logs
+//   • Summary         : Allows employees to search and select their worked train/duty for any date, or admins to change duty. Fully cascades across TA, NDA, Diary, and Returns with audit logging.
+// ============================================================================
+app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff('staff_id'), async (req, res) => {
+  const {
+    staff_id,
+    date,
+    duty_type,
+    train_no,
+    return_train_no,
+    link_number,
+    category_id,
+    leave_type,
+    from_station,
+    to_station,
+    remarks,
+    total_days
+  } = req.body;
+
+  if (!staff_id || !date || !duty_type) {
+    return res.status(400).json({ error: 'staff_id, date, and duty_type are required.' });
+  }
+
+  try {
+    let staff = await get('SELECT * FROM staff WHERE id = ?', [staff_id]);
+    if (!staff) {
+      staff = await get('SELECT staff_id as id, staff_name as name, category_id, pf_no FROM staff_roster_assignments WHERE staff_id = ? ORDER BY id DESC LIMIT 1', [staff_id]);
+    }
+    if (!staff) {
+      return res.status(404).json({ error: 'Staff member not found.' });
+    }
+
+    const cat = await get('SELECT * FROM categories WHERE id = ?', [staff.category_id]);
+    const dayOffset = getDayOffset(cat ? cat.anchor_date : '2026-08-01', date);
+    const origLink = getBaseLinkNumber(staff.row_position || 1, dayOffset, cat ? cat.cycle_length : 20);
+
+    const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
+    const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staff.name || 'Employee');
+    const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staff.name} (PF: ${req.user?.username || staff.pf_no || ''})`;
+
+    let targetLink: number | null = null;
+    let linkStatus = 'DUTY';
+    let targetCatId = category_id ? parseInt(category_id, 10) : (staff.category_id === 1 ? 1 : 2);
+    let finalTrainOut: string | null = train_no ? String(train_no).trim() : null;
+    let finalTrainReturn: string | null = return_train_no ? String(return_train_no).trim() : null;
+    let dutyLabel: string | null = null;
+    let isExtra = 0;
+    let extraTrainNo: string | null = null;
+    let effectiveLeaveType: string | null = null;
+    let syncDetails: any = {};
+    let bookingReason = '';
+
+    if (duty_type === 'REST') {
+      targetLink = null;
+      linkStatus = 'REST';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'REST';
+      bookingReason = remarks || 'Assigned Rest Day';
+      syncDetails = { isRest: true, remarks: bookingReason };
+    } else if (duty_type === 'AVAILABLE') {
+      targetLink = null;
+      linkStatus = 'AVAILABLE_FOR_BOOKING';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'SPARE (HQ)';
+      bookingReason = remarks || 'Available for Duty at HQ (Spare)';
+      syncDetails = { isAvailable: true, remarks: bookingReason };
+    } else if (duty_type === 'LEAVE') {
+      targetLink = null;
+      linkStatus = 'LEAVE';
+      effectiveLeaveType = (leave_type || 'CL').toUpperCase();
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = `LEAVE [${effectiveLeaveType}]`;
+      bookingReason = remarks || `Leave [${effectiveLeaveType}]`;
+      syncDetails = { isLeave: true, leaveCode: effectiveLeaveType, remarks: bookingReason };
+    } else if (duty_type === 'NON_DAILY') {
+      targetLink = null;
+      linkStatus = 'EXTRA_CREW';
+      isExtra = 1;
+      extraTrainNo = finalTrainOut;
+      dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : 'Non-Daily Train';
+      bookingReason = remarks || `Worked Non-Daily Train ${dutyLabel}`;
+      syncDetails = { targetTrain: finalTrainOut, remarks: bookingReason };
+    } else if (duty_type === 'REGULAR_LINK') {
+      targetLink = link_number ? parseInt(link_number, 10) : null;
+      linkStatus = 'CHANGED_LINK';
+      dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : (targetLink ? `Link #${targetLink}` : 'Duty');
+      bookingReason = remarks || `Worked ${targetLink ? `Link #${targetLink} ` : ''}(Tr. ${dutyLabel})`;
+      syncDetails = { targetLink, targetTrain: finalTrainOut, targetCat: targetCatId, remarks: bookingReason };
+    } else {
+      // CUSTOM_TRAIN
+      targetLink = link_number ? parseInt(link_number, 10) : null;
+      linkStatus = 'CHANGED_LINK';
+      dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : (remarks || 'Custom Duty');
+      bookingReason = remarks || `Worked Train ${dutyLabel}`;
+      syncDetails = { targetTrain: finalTrainOut, targetLink, remarks: bookingReason };
+    }
+
+    const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, date]);
+    const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff.id, date]);
+
+    await run(
+      `INSERT INTO overrides (
+        staff_id, date, original_link_number, overridden_link_number, status,
+        substitute_staff_id, substitute_name, reason, target_category_id,
+        train_out, coach_out, train_return, coach_return, duty_label,
+        extra_train_no, is_extra, leave_type
+      ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)
+      ON CONFLICT(staff_id, date) DO UPDATE SET
+        overridden_link_number = excluded.overridden_link_number,
+        status = excluded.status,
+        substitute_staff_id = NULL,
+        substitute_name = NULL,
+        leave_type = excluded.leave_type,
+        is_extra = excluded.is_extra,
+        extra_train_no = excluded.extra_train_no,
+        reason = excluded.reason,
+        target_category_id = excluded.target_category_id,
+        train_out = excluded.train_out,
+        train_return = excluded.train_return,
+        duty_label = excluded.duty_label`,
+      [
+        staff.id,
+        date,
+        origLink,
+        targetLink,
+        linkStatus,
+        bookingReason,
+        targetCatId,
+        finalTrainOut,
+        finalTrainReturn,
+        dutyLabel,
+        extraTrainNo,
+        isExtra,
+        effectiveLeaveType
+      ]
+    );
+
+    // Downstream cascade across TA, NDA, Diary, Returns, Muster, and LR Sheet
+    await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, date, syncDetails);
+
+    // Audit log
+    const logAction = duty_type === 'REST' ? 'REST' : (duty_type === 'LEAVE' ? 'STAFF_LEAVE' : 'DUTY_CHANGE');
+    const logDesc = `Updated duty for ${staff.name} on ${date} to ${dutyLabel || bookingReason} - ${editorSuffix}`;
+    const undoData = {
+      action: logAction,
+      staff_id: staff.id,
+      staff_name: staff.name,
+      date,
+      duty_type,
+      duty_label: dutyLabel,
+      train_no: finalTrainOut,
+      return_train_no: finalTrainReturn,
+      link_number: targetLink,
+      previous_override: existingOverride || null,
+      previous_muster: existingMuster || null,
+      edited_by: editorSuffix
+    };
+    await logAudit(actorRole, logAction, logDesc, undoData);
+
+    res.json({
+      success: true,
+      message: `Duty updated to ${dutyLabel || bookingReason} successfully! Synced across TA, NDA, Diary, and Returns.`,
+      duty_label: dutyLabel
+    });
+  } catch (err: any) {
+    console.error('Error in self-edit-duty:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -16488,10 +16809,14 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
       }
     }
 
+    const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
+    const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staffName || 'Employee');
+    const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staffName} (PF: ${req.user?.username || ''})`;
+
     await logAudit(
-      req.user?.role || 'Admin',
+      actorRole,
       'SAVE_DIARY',
-      `Saved EFT Diary Statement for ${staffName} (${month_year}): ${entries.length} row(s) saved and synchronized to TA, NDA & Daily Earnings`,
+      `Saved EFT Diary Statement for ${staffName} (${month_year}): ${entries.length} row(s) saved and synchronized to TA, NDA & Daily Earnings - ${editorSuffix}`,
       {
         staffId,
         staffName,

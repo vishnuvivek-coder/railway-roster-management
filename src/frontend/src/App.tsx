@@ -66,6 +66,7 @@ import TaApprovals from './TaApprovals';
 import SeniorityList from './SeniorityList';
 import FeedbackModal from './FeedbackModal';
 import { StaffDetailsModal } from './StaffDetailsModal';
+import TrainPickerModal from './TrainPickerModal';
 import {
   parseRouteFromPathname,
   getCanonicalPathForTab
@@ -3128,6 +3129,15 @@ export default function App() {
   // OVERRIDES & DUTY STATUS HANDLERS
   // ----------------------------------------------------
   const [dutyEditModal, setDutyEditModal] = useState(null);
+  const [employeeTrainPicker, setEmployeeTrainPicker] = useState<{
+    isOpen: boolean;
+    staffId: any;
+    staffName: string;
+    pfNo: string;
+    designation: string;
+    date: string;
+    currentDuty: string;
+  } | null>(null);
 
   // Train & Coach Customization State (persisted across sessions)
   const [slotCustomizations, setSlotCustomizations] = useState(() => {
@@ -3314,11 +3324,27 @@ export default function App() {
   };
 
   const openDutyEditModal = (staffDuty, dateStr) => {
-    if (!isAdmin) {
-      alert('Only administrators can modify employee duty statuses and assignments.');
+    const rawStaffId = staffDuty.staffId || staffDuty.id;
+    const isSelfStaff = isEmployee && (
+      String(rawStaffId) === String(currentUser?.staff_id) ||
+      (currentUser?.name && staffDuty.name && currentUser.name.trim().toUpperCase() === staffDuty.name.trim().toUpperCase())
+    );
+    if (!isAdmin && !isSelfStaff) {
+      alert('Only administrators or the assigned employee can modify duty assignments.');
       return;
     }
-    const rawStaffId = staffDuty.staffId || staffDuty.id;
+    if (isEmployee) {
+      setEmployeeTrainPicker({
+        isOpen: true,
+        staffId: rawStaffId || currentUser?.staff_id,
+        staffName: staffDuty.name || currentUser?.name || 'Employee',
+        pfNo: currentUser?.username || '',
+        designation: staffDuty.designation || currentUser?.designation || '',
+        date: dateStr || selectedDate,
+        currentDuty: staffDuty.train_numbers || ''
+      });
+      return;
+    }
     const isVacant = Boolean(
       staffDuty.isVacant || 
       staffDuty.isVacantUpgrade || 
@@ -3411,7 +3437,24 @@ export default function App() {
   };
 
   const handleCellClick = (cell, staffId, staffName) => {
-    if (!isAdmin) return; // Only Admin can open override modal
+    const isSelfStaff = isEmployee && (
+      String(staffId) === String(currentUser?.staff_id) ||
+      (currentUser?.name && staffName && currentUser.name.trim().toUpperCase() === staffName.trim().toUpperCase())
+    );
+    if (!isAdmin && !isSelfStaff) return; // Only Admin or Employee editing their own cell
+
+    if (isEmployee) {
+      setEmployeeTrainPicker({
+        isOpen: true,
+        staffId: staffId || currentUser?.staff_id,
+        staffName: staffName || currentUser?.name || 'Employee',
+        pfNo: currentUser?.username || '',
+        designation: currentUser?.designation || '',
+        date: cell.date,
+        currentDuty: cell.train_numbers || ''
+      });
+      return;
+    }
     openDutyEditModal({
       staffId,
       name: staffName,
@@ -5423,6 +5466,13 @@ export default function App() {
         <ul className="nav-links">
           {isEmployee ? (
             <>
+              <li 
+                className={`nav-item ${activeTab === 'daily-summary' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('daily-summary'); setIsMobileMenuOpen(false); }}
+                title="Path: /daily-summary"
+              >
+                <span>📋</span> Daily Summary Table
+              </li>
               <li 
                 className={`nav-item ${activeTab === 'daily' ? 'active' : ''}`}
                 onClick={() => { setActiveTab('daily'); setIsMobileMenuOpen(false); }}
@@ -17166,6 +17216,26 @@ export default function App() {
           isAdmin={isAdmin}
           onClose={() => setDutyEditModal(null)}
           onSuccess={onDutyEditSuccess}
+        />
+      )}
+
+      {/* Employee Searchable Train & Duty Selection Modal */}
+      {employeeTrainPicker && employeeTrainPicker.isOpen && (
+        <TrainPickerModal
+          isOpen={employeeTrainPicker.isOpen}
+          onClose={() => setEmployeeTrainPicker(null)}
+          staffId={employeeTrainPicker.staffId}
+          staffName={employeeTrainPicker.staffName}
+          pfNo={employeeTrainPicker.pfNo}
+          designation={employeeTrainPicker.designation}
+          date={employeeTrainPicker.date}
+          currentDuty={employeeTrainPicker.currentDuty}
+          authToken={authToken}
+          isAdmin={isAdmin}
+          onSuccess={(msg) => {
+            onDutyEditSuccess(msg);
+            if (activeTab === 'daily-summary' || activeTab === 'daily') fetchDailyDuties();
+          }}
         />
       )}
 

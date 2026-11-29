@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import SearchableStaffSelect from './SearchableStaffSelect';
 import { printElement, downloadPdfFromElement } from './printUtils';
+import TrainPickerModal from './TrainPickerModal';
 
 const API_BASE = '/api';
 
@@ -130,6 +131,50 @@ export default function DiaryDocument({
   const setYear = propSetYear || setInternalYear;
   const month = propMonth !== undefined ? propMonth : internalMonth;
   const setMonth = propSetMonth || setInternalMonth;
+
+  // Searchable Train Picker Modal state
+  const [trainPickerModal, setTrainPickerModal] = useState<{
+    isOpen: boolean;
+    staffId: any;
+    staffName: string;
+    pfNo: string;
+    designation: string;
+    date: string;
+    currentDuty: string;
+  } | null>(null);
+
+  const openTrainPicker = (row: any) => {
+    let resolvedDate = row?.date_iso || '';
+    if (!resolvedDate && row?.date_str) {
+      const parts = String(row.date_str).split('/');
+      if (parts.length === 3) {
+        const d = String(parts[0]).padStart(2, '0');
+        const m = String(parts[1]).padStart(2, '0');
+        let y = parts[2];
+        if (y.length === 2) y = '20' + y;
+        resolvedDate = `${y}-${m}-${d}`;
+      } else {
+        const dNum = parseInt(row.date_str, 10);
+        if (!isNaN(dNum)) {
+          resolvedDate = `${year}-${String(month).padStart(2, '0')}-${String(dNum).padStart(2, '0')}`;
+        }
+      }
+    }
+    if (!resolvedDate) {
+      resolvedDate = `${year}-${String(month).padStart(2, '0')}-01`;
+    }
+
+    const staffObj = staffList.find((s: any) => String(s.id) === String(selectedStaffId)) || diaryData?.employee;
+    setTrainPickerModal({
+      isOpen: true,
+      staffId: selectedStaffId,
+      staffName: staffObj?.name || diaryData?.employee?.name || 'Employee',
+      pfNo: staffObj?.pf_no || diaryData?.employee?.pf_no || '',
+      designation: staffObj?.designation || diaryData?.employee?.designation || '',
+      date: resolvedDate,
+      currentDuty: row?.train_no || ''
+    });
+  };
 
   // Period / Date Range state
   const [periodPreset, setPeriodPreset] = useState(() => {
@@ -976,6 +1021,29 @@ export default function DiaryDocument({
               {resetting ? 'Resetting...' : 'Reset to Auto'}
             </button>
             <button
+              onClick={() => {
+                const today = new Date().toISOString().split('T')[0];
+                openTrainPicker({ date_iso: today, train_no: '' });
+              }}
+              type="button"
+              className="btn btn-secondary"
+              style={{
+                fontSize: '0.84rem',
+                padding: '8px 16px',
+                background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.22), rgba(212, 161, 92, 0.08))',
+                border: '1.5px solid var(--border-gold)',
+                color: '#fbbf24',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+              title="Search and select train worked on any date"
+            >
+              <span>🚆</span> Edit Train / Duty
+            </button>
+            <button
               onClick={handleSave}
               disabled={saving || loading}
               className="btn btn-primary"
@@ -1489,16 +1557,43 @@ export default function DiaryDocument({
                       </td>
 
                       {/* 1. TRAIN NO */}
-                      <td className="diary-cell" style={{ border: '1px solid #000', padding: 0 }}>
-                        <input
-                          type="text"
-                          data-row={idx}
-                          data-col={1}
-                          onKeyDown={(e) => handleCellKeyDown(e, idx, 1)}
-                          value={row.train_no || ''}
-                          onChange={(e) => handleCellChange(idx, 'train_no', e.target.value)}
-                          style={cellInputStyle}
-                        />
+                      <td className="diary-cell" style={{ border: '1px solid #000', padding: 0, position: 'relative' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', width: '100%', height: '100%', position: 'relative' }}>
+                          <input
+                            type="text"
+                            data-row={idx}
+                            data-col={1}
+                            onKeyDown={(e) => handleCellKeyDown(e, idx, 1)}
+                            value={row.train_no || ''}
+                            onChange={(e) => handleCellChange(idx, 'train_no', e.target.value)}
+                            style={{ ...cellInputStyle, paddingRight: row.date_str ? '18px' : '0' }}
+                          />
+                          {row.date_str && (
+                            <button
+                              type="button"
+                              className="no-print"
+                              onClick={() => openTrainPicker(row)}
+                              title="Search and select train worked on this date"
+                              style={{
+                                position: 'absolute',
+                                right: '1px',
+                                top: '50%',
+                                transform: 'translateY(-50%)',
+                                background: 'rgba(212, 161, 92, 0.22)',
+                                border: '1px solid rgba(212, 161, 92, 0.5)',
+                                color: '#d97706',
+                                borderRadius: '3px',
+                                padding: '1px 3px',
+                                fontSize: '8px',
+                                cursor: 'pointer',
+                                lineHeight: 1,
+                                zIndex: 2
+                              }}
+                            >
+                              ✏️
+                            </button>
+                          )}
+                        </div>
                       </td>
 
                       {/* 2. STATION FROM */}
@@ -1876,16 +1971,43 @@ export default function DiaryDocument({
                         </td>
 
                         {/* 1. TRAIN NO */}
-                        <td className="diary-cell" style={{ border: '1px solid #000', padding: 0 }}>
-                          <input
-                            type="text"
-                            data-row={actualIdx}
-                            data-col={1}
-                            onKeyDown={(e) => handleCellKeyDown(e, actualIdx, 1)}
-                            value={row.train_no || ''}
-                            onChange={(e) => handleCellChange(actualIdx, 'train_no', e.target.value)}
-                            style={cellInputStyle}
-                          />
+                        <td className="diary-cell" style={{ border: '1px solid #000', padding: 0, position: 'relative' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', width: '100%', height: '100%', position: 'relative' }}>
+                            <input
+                              type="text"
+                              data-row={actualIdx}
+                              data-col={1}
+                              onKeyDown={(e) => handleCellKeyDown(e, actualIdx, 1)}
+                              value={row.train_no || ''}
+                              onChange={(e) => handleCellChange(actualIdx, 'train_no', e.target.value)}
+                              style={{ ...cellInputStyle, paddingRight: row.date_str ? '18px' : '0' }}
+                            />
+                            {row.date_str && (
+                              <button
+                                type="button"
+                                className="no-print"
+                                onClick={() => openTrainPicker(row)}
+                                title="Search and select train worked on this date"
+                                style={{
+                                  position: 'absolute',
+                                  right: '1px',
+                                  top: '50%',
+                                  transform: 'translateY(-50%)',
+                                  background: 'rgba(212, 161, 92, 0.22)',
+                                  border: '1px solid rgba(212, 161, 92, 0.5)',
+                                  color: '#d97706',
+                                  borderRadius: '3px',
+                                  padding: '1px 3px',
+                                  fontSize: '8px',
+                                  cursor: 'pointer',
+                                  lineHeight: 1,
+                                  zIndex: 2
+                                }}
+                              >
+                                ✏️
+                              </button>
+                            )}
+                          </div>
                         </td>
 
                         {/* 2. STATION FROM */}
@@ -2325,6 +2447,26 @@ export default function DiaryDocument({
             </button>
           )}
         </div>
+      )}
+      {trainPickerModal && trainPickerModal.isOpen && (
+        <TrainPickerModal
+          isOpen={trainPickerModal.isOpen}
+          onClose={() => setTrainPickerModal(null)}
+          staffId={trainPickerModal.staffId}
+          staffName={trainPickerModal.staffName}
+          pfNo={trainPickerModal.pfNo}
+          designation={trainPickerModal.designation}
+          date={trainPickerModal.date}
+          currentDuty={trainPickerModal.currentDuty}
+          authToken={authToken}
+          isAdmin={!isEmployee}
+          onSuccess={(msg) => {
+            setStatusMsg(msg);
+            fetchDiary();
+            window.dispatchEvent(new CustomEvent('railway_duty_updated', { detail: { staffId: trainPickerModal.staffId, date: trainPickerModal.date } }));
+            setTimeout(() => setStatusMsg(''), 5000);
+          }}
+        />
       )}
     </div>
   );
