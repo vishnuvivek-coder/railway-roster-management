@@ -120,12 +120,24 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
     };
   }
 
+  const toDateKeyStr = (val) => {
+    if (!val) return null;
+    if (val instanceof Date) {
+      return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, '0')}-${String(val.getDate()).padStart(2, '0')}`;
+    }
+    const s = String(val).trim();
+    return s.length >= 10 ? s.substring(0, 10) : s;
+  };
   const rawLinks = await all('SELECT * FROM links ORDER BY category_id ASC, link_number ASC, effective_from ASC');
-  const allLinks = rawLinks.filter(l =>
-    l.status !== 'draft' &&
-    (!l.effective_from || l.effective_from <= actualEnd) &&
-    (!l.effective_to || l.effective_to >= actualStart)
-  );
+  const allLinks = rawLinks.filter(l => {
+    const effFrom = toDateKeyStr(l.effective_from);
+    const effTo = toDateKeyStr(l.effective_to);
+    return (
+      l.status !== 'draft' &&
+      (!effFrom || effFrom <= actualEnd) &&
+      (!effTo || effTo >= actualStart)
+    );
+  });
   const linkMap = {};
   allLinks.forEach(l => {
     linkMap[`${l.category_id}_${l.link_number}`] = l;
@@ -133,6 +145,29 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
       linkMap[l.link_number] = l;
     }
   });
+  const getLinkForDate = (catId, linkNo, dIso) => {
+    const cNum = parseInt(catId, 10);
+    const lNum = parseInt(linkNo, 10);
+    const dateMatched = allLinks.filter(l => {
+      if (parseInt(l.category_id, 10) !== cNum || parseInt(l.link_number, 10) !== lNum) return false;
+      const effFrom = toDateKeyStr(l.effective_from);
+      const effTo = toDateKeyStr(l.effective_to);
+      return (!effFrom || effFrom <= dIso) && (!effTo || effTo >= dIso);
+    });
+    if (dateMatched.length > 0) return dateMatched[dateMatched.length - 1];
+    return linkMap[`${cNum}_${lNum}`] || linkMap[lNum];
+  };
+  const getActiveLinksForDate = (dIso) => {
+    const byKey = {};
+    allLinks.forEach(l => {
+      const effFrom = toDateKeyStr(l.effective_from);
+      const effTo = toDateKeyStr(l.effective_to);
+      if ((!effFrom || effFrom <= dIso) && (!effTo || effTo >= dIso)) {
+        byKey[`${l.category_id}_${l.link_number}`] = l;
+      }
+    });
+    return Object.values(byKey);
+  };
 
   const getLinkNumForDate = (dateIso) => {
     const catParams = getCategoryParamsForDate(category, dateIso);
@@ -366,7 +401,7 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
 
     if (category.id !== 4) {
       origLinkNum = getLinkNumForDate(dateStrIso);
-      const link = linkMap[origLinkNum];
+      const link = getLinkForDate(category.id, origLinkNum, dateStrIso);
       origIsRest = !link || link.is_rest === 1 || isRestString(link.train_numbers);
       origTrain = origIsRest ? 'REST' : (link.train_numbers || 'REST');
     } else {
@@ -393,7 +428,7 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
       remarks: remarksStr,
       overrideDuty: override,
       muster,
-      allLinks: Object.values(linkMap),
+      allLinks: getActiveLinksForDate(dateStrIso),
       categoryId: category.id,
       dateStr: dateStrIso
     });

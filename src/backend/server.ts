@@ -760,6 +760,44 @@ function invalidateLinksCache() {
   lastLinksCacheTime = 0;
 }
 
+/**
+ * Clears stale auto-generated 'Regular Cyclic Duty' TA entries (and non-monetary cached Diary rows)
+ * whenever an admin edits or publishes link schedules so TA/Diary immediately reflect the new link trains.
+ */
+async function invalidateSavedTaEntriesForLinkChange(categoryId: any = null, effectiveFrom: any = null) {
+  invalidateLinksCache();
+  try {
+    const effDate = (effectiveFrom && String(effectiveFrom).trim().length >= 10)
+      ? String(effectiveFrom).trim().substring(0, 10)
+      : '2026-01-01';
+    if (categoryId) {
+      await run(
+        `DELETE FROM ta_entries 
+         WHERE (remarks = 'Regular Cyclic Duty' OR remarks IS NULL OR remarks = '')
+           AND duty_date >= ?
+           AND staff_id IN (SELECT id FROM staff WHERE category_id = ?)`,
+        [effDate, parseInt(categoryId, 10)]
+      );
+      await run(
+        `DELETE FROM ta_approvals 
+         WHERE duty_date >= ?
+           AND staff_id IN (SELECT id FROM staff WHERE category_id = ?)`,
+        [effDate, parseInt(categoryId, 10)]
+      );
+    } else {
+      await run(
+        `DELETE FROM ta_entries 
+         WHERE (remarks = 'Regular Cyclic Duty' OR remarks IS NULL OR remarks = '')
+           AND duty_date >= ?`,
+        [effDate]
+      );
+      await run('DELETE FROM ta_approvals WHERE duty_date >= ?', [effDate]);
+    }
+  } catch (err: any) {
+    console.warn('Warning cleaning stale TA entries on link change:', err.message);
+  }
+}
+
 async function getCachedPublishedLinks(forceRefresh = false) {
   const now = Date.now();
   if (!forceRefresh && cachedPublishedLinks && (now - lastLinksCacheTime < LINKS_CACHE_TTL_MS)) {
@@ -809,7 +847,8 @@ function resolveLinkFromList(linksList: any[], categoryId: any, linkNumber: any,
     link = { ...link };
     const mNum = parseInt(link.link_number, 10);
     const mCat = parseInt(link.category_id, 10);
-    if (dateStr < '2026-11-01') {
+    const isAmaravatiLink = /\b(18047|18048|17225|17226)\b/.test(String(link.train_numbers || ''));
+    if (dateStr < '2026-11-01' && isAmaravatiLink) {
       if ((mCat === 1 && mNum === 15) || (mCat === 2 && mNum === 50)) {
         const is18047 = is18047Day(dateStr);
         if (mCat === 1) {
@@ -4667,7 +4706,11 @@ app.put('/api/link-sets/:id', requireAdmin, async (req, res) => {
       }
     }
 
-    invalidateLinksCache();
+    if (newStatus === 'published') {
+      await invalidateSavedTaEntriesForLinkChange(origSet.category_id, newFrom);
+    } else {
+      invalidateLinksCache();
+    }
     await logAudit('Admin', 'UPDATE_LINK_SET', `Updated Link Set #${id} (${name || origSet.name}) [Effective: ${newFrom} to ${newTo}]`, {
       action: 'UPDATE_LINK_SET',
       link_set_id: id,
@@ -4747,7 +4790,7 @@ app.post('/api/link-sets/:id/publish', requireAdmin, async (req, res) => {
       }
     }
 
-    invalidateLinksCache();
+    await invalidateSavedTaEntriesForLinkChange(origSet.category_id, effDate);
     await logAudit('Admin', 'PUBLISH_LINK_SET', `Published Link Set #${id} "${origSet.name}" with effective date ${effDate}`, {
       action: 'PUBLISH_LINK_SET',
       link_set_id: id,
@@ -4811,7 +4854,7 @@ app.post('/api/link-sets/:id/deactivate', requireAdmin, async (req, res) => {
       }
     }
 
-    invalidateLinksCache();
+    await invalidateSavedTaEntriesForLinkChange(origSet.category_id, origSet.effective_from);
     await logAudit('Admin', 'DEACTIVATE_LINK_SET', `Turned off Link Set #${id} "${origSet.name}" (set to Inactive / Draft)`, {
       action: 'DEACTIVATE_LINK_SET',
       link_set_id: id,
@@ -4915,19 +4958,22 @@ app.get('/api/links', async (req, res) => {
       links = links.map(link => {
         const num = parseInt(link.link_number, 10);
         const cat = parseInt(link.category_id, 10);
-        if ((cat === 1 && num === 15) || (cat === 2 && num === 50)) {
+        const trStr = String(link.train_numbers || '');
+        const isAmaravati = /\b(18047|18048|17225|17226)\b/.test(trStr);
+        if (!isAmaravati) return link;
+        if ((cat === 1 && num === 15 && date < '2026-11-01') || (cat === 2 && num === 50)) {
           const is18047 = is18047Day(date);
           return {
             ...link,
             train_numbers: cat === 1 ? (is18047 ? '67230, 18047' : '67230, 17225') : (is18047 ? 'PILOT(67230), 18047' : 'PILOT(67230), 17225')
           };
-        } else if (cat === 1 && num === 16) {
+        } else if (cat === 1 && num === 16 && date < '2026-11-01') {
           const d = new Date(date + (date.includes('T') ? '' : 'T00:00:00'));
           const dow = d.getDay();
           const inT = (dow === 0 || dow === 2 || dow === 5) ? '17225' : '18047';
           const retT = is18048Day(date) ? '18048' : '17226';
           return { ...link, train_numbers: `${inT}, ${retT}` };
-        } else if (cat === 1 && num === 17) {
+        } else if (cat === 1 && num === 17 && date < '2026-11-01') {
           const retT = is18048Day(date) ? '18048' : '17226';
           return { ...link, train_numbers: `${retT}, 57201` };
         }
@@ -4960,7 +5006,7 @@ app.post('/api/links/reorder', requireAdmin, async (req, res) => {
     for (const item of reorders) {
       await run('UPDATE links SET link_number = ? WHERE id = ?', [item.link_number, item.id]);
     }
-    invalidateLinksCache();
+    await invalidateSavedTaEntriesForLinkChange();
     await logAudit('Admin', 'REORDER_LINKS', `Reordered ${reorders.length} link numbers in train roster`, {
       action: 'REORDER_LINKS',
       previous_reorders: prevRows
@@ -5033,7 +5079,11 @@ app.post('/api/links', requireAdmin, async (req, res) => {
       ]
     );
 
-    invalidateLinksCache();
+    if (!isDraft) {
+      await invalidateSavedTaEntriesForLinkChange(category_id, effective_from);
+    } else {
+      invalidateLinksCache();
+    }
     await logAudit(
       'Admin',
       'CREATE_LINK',
@@ -5120,7 +5170,11 @@ app.put('/api/links/:id', requireAdmin, async (req, res) => {
         previous: existing
       }
     );
-    invalidateLinksCache();
+    if (status !== 'draft') {
+      await invalidateSavedTaEntriesForLinkChange(category_id, effective_from);
+    } else {
+      invalidateLinksCache();
+    }
     const updated = await get('SELECT * FROM links WHERE id = ?', [id]);
     res.json({ message: 'Link updated successfully', link: updated });
   } catch (err) {
@@ -5234,7 +5288,7 @@ app.delete('/api/links/:id', requireAdmin, async (req, res) => {
     }
 
 
-    invalidateLinksCache();
+    await invalidateSavedTaEntriesForLinkChange();
     await logAudit(
       req.user?.username || 'Admin',
       'DELETE_LINK_AND_SHIFT',
@@ -13211,7 +13265,8 @@ async function buildDailyViewPayload(rawTargetDateStr: string) {
         let link = { ...matched };
         const mNum = parseInt(link.link_number, 10);
         const mCat = parseInt(link.category_id, 10);
-        if (dateStr < '2026-11-01') {
+        const isAmaravatiLink = /\b(18047|18048|17225|17226)\b/.test(String(link.train_numbers || ''));
+        if (dateStr < '2026-11-01' && isAmaravatiLink) {
           if ((mCat === 1 && mNum === 15) || (mCat === 2 && mNum === 50)) {
             const is18047 = is18047Day(dateStr);
             if (mCat === 1) {

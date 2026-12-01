@@ -563,6 +563,204 @@ function is18048Day(dateStr) {
   return day === 0 || day === 2 || day === 4 || day === 5;
 }
 
+// Helper: Normalize date column value (Date or string) to YYYY-MM-DD
+function toDateKeyStr(val) {
+  if (!val) return null;
+  if (val instanceof Date) {
+    const y = val.getFullYear();
+    const m = String(val.getMonth() + 1).padStart(2, '0');
+    const d = String(val.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const s = String(val).trim();
+  return s.length >= 10 ? s.substring(0, 10) : s;
+}
+
+const KNOWN_LINK_TRAIN_TIMINGS = {
+  '17243': { from: 'GNT', to: 'VSKP', dep: '23:20', arr: '09:30' },
+  '17244': { from: 'VSKP', to: 'GNT', dep: '15:30', arr: '00:35' },
+  '67230': { from: 'GNT', to: 'BZA', dep: '16:25', arr: '18:10' },
+  '17281': { from: 'GNT', to: 'NS', dep: '17:45', arr: '22:30' },
+  '17282': { from: 'NS', to: 'GNT', dep: '06:05', arr: '10:50' },
+  '17225': { from: 'BZA', to: 'GTL', dep: '19:45', arr: '05:10' },
+  '17226': { from: 'GTL', to: 'BZA', dep: '19:10', arr: '03:55' },
+  '18047': { from: 'BZA', to: 'GTL', dep: '20:45', arr: '04:00' },
+  '18048': { from: 'GTL', to: 'BZA', dep: '14:30', arr: '22:45' },
+  '57201': { from: 'BZA', to: 'GNT', dep: '06:20', arr: '07:35' },
+  '57210': { from: 'BZA', to: 'GNT', dep: '06:20', arr: '07:35' },
+  '12703': { from: 'BZA', to: 'GNT', dep: '06:20', arr: '07:15' },
+  '17261': { from: 'GNT', to: 'TPTY', dep: '16:30', arr: '03:50' },
+  '17262': { from: 'TPTY', to: 'GNT', dep: '19:30', arr: '06:55' },
+  '12733': { from: 'TPTY', to: 'GNT', dep: '18:20', arr: '00:50' },
+  '12734': { from: 'GNT', to: 'TPTY', dep: '23:10', arr: '06:00' },
+  '20629': { from: 'GNT', to: 'TPTY', dep: '19:10', arr: '01:50' },
+  '20630': { from: 'TPTY', to: 'GNT', dep: '23:15', arr: '05:55' },
+  '12604': { from: 'GNT', to: 'MAS', dep: '22:00', arr: '05:45' },
+  '12603': { from: 'MAS', to: 'GNT', dep: '16:45', arr: '23:30' },
+  '17251': { from: 'GNT', to: 'DHNE', dep: '16:30', arr: '05:00' },
+  '17252': { from: 'DHNE', to: 'GNT', dep: '15:30', arr: '23:10' },
+  '17253': { from: 'GNT', to: 'DHNE', dep: '06:15', arr: '14:20' },
+  '17254': { from: 'DHNE', to: 'GNT', dep: '15:30', arr: '23:10' },
+  '17239': { from: 'GNT', to: 'VSKP', dep: '08:00', arr: '16:30' },
+  '17240': { from: 'VSKP', to: 'GNT', dep: '07:10', arr: '15:40' },
+  '17645': { from: 'SC', to: 'GNT', dep: '07:45', arr: '14:30' },
+  '17646': { from: 'GNT', to: 'SC', dep: '07:45', arr: '14:30' },
+  '12795': { from: 'BZA', to: 'SC', dep: '17:30', arr: '23:20' },
+  '12796': { from: 'SC', to: 'BZA', dep: '17:30', arr: '23:20' },
+  '12805': { from: 'BZA', to: 'GNT', dep: '06:00', arr: '07:00' },
+  '12806': { from: 'SC', to: 'BZA', dep: '07:00', arr: '13:40' },
+  '17625': { from: 'KCG', to: 'RAL', dep: '22:10', arr: '04:10' },
+  '17626': { from: 'RAL', to: 'KCG', dep: '22:40', arr: '07:15' },
+  '12705': { from: 'GNT', to: 'SC', dep: '15:30', arr: '22:15' },
+  '22882': { from: 'GNT', to: 'WADI', dep: '10:35', arr: '21:10' },
+  '22881': { from: 'WADI', to: 'GNT', dep: '16:55', arr: '02:05' },
+  '17221': { from: 'GNT', to: 'WADI', dep: '13:35', arr: '00:05' },
+  '17222': { from: 'WADI', to: 'GNT', dep: '23:00', arr: '08:15' },
+  '17069': { from: 'GNT', to: 'RU', dep: '22:40', arr: '07:15' },
+  '17070': { from: 'TPTY', to: 'GNT', dep: '22:40', arr: '05:15' },
+  '17425': { from: 'GNT', to: 'SC', dep: '10:40', arr: '17:30' },
+  '17426': { from: 'SC', to: 'GNT', dep: '11:40', arr: '17:10' }
+};
+
+function extractTrainCodesFromLinkStr(str) {
+  if (!str) return [];
+  const matches = String(str).match(/\b\d{4,5}\b/g);
+  return matches ? matches : [];
+}
+
+function normalizeStationToken(stn) {
+  const s = String(stn || '').trim().toUpperCase();
+  if (!s || s === '--' || s === '-' || s === '---') return '---';
+  return s;
+}
+
+/**
+ * Dynamically builds TA duty legs from a database `links` row so any edited or updated link
+ * (e.g. Link 15 changed from 18047/17226 to Circar Exp 17243/17244) immediately drives TA/NDA/Diary.
+ */
+function buildDutyRowsFromDbLink(link, dateStr = null) {
+  if (!link || link.is_rest || !link.train_numbers) return [];
+  const rawTokens = String(link.train_numbers)
+    .split(/[,/]+/)
+    .map(s => s.trim())
+    .filter(s => s && !['REST', 'OFF', '-', '--', '---'].includes(s.toUpperCase()));
+
+  if (rawTokens.length === 0) return [];
+
+  const fromParts = String(link.from_station || '')
+    .split(/[,/]+/)
+    .map(normalizeStationToken);
+  const toParts = String(link.to_station || '')
+    .split(/[,/]+/)
+    .map(normalizeStationToken);
+
+  const isAmaravatiLink = /\b(18047|18048|17225|17226)\b/.test(String(link.train_numbers));
+  const dow = dateStr ? new Date(dateStr + (dateStr.includes('T') ? '' : 'T00:00:00')).getDay() : null;
+
+  const built = rawTokens.map((token, idx) => {
+    const codeMatch = token.match(/\b\d{4,5}\b/);
+    let trainNo = codeMatch ? codeMatch[0] : token.toUpperCase();
+
+    // Support Amaravati alternating train numbers ONLY when the link itself is configured for Amaravati
+    if (isAmaravatiLink && dateStr) {
+      if ((trainNo === '18047' || trainNo === '17225') && idx === rawTokens.length - 1) {
+        trainNo = is18047Day(dateStr) ? '18047' : '17225';
+      } else if ((trainNo === '18047' || trainNo === '17225') && idx === 0 && rawTokens.length > 1) {
+        const isAfter17225 = (dow === 0 || dow === 2 || dow === 5);
+        trainNo = isAfter17225 ? '17225' : '18047';
+      } else if (trainNo === '18048' || trainNo === '17226') {
+        trainNo = is18048Day(dateStr) ? '18048' : '17226';
+      }
+    }
+
+    const meta = KNOWN_LINK_TRAIN_TIMINGS[trainNo] || {};
+    let fromStn = fromParts[idx] !== undefined ? fromParts[idx] : (fromParts.length === 1 ? fromParts[0] : (meta.from || 'GNT'));
+    let toStn = toParts[idx] !== undefined ? toParts[idx] : (toParts.length === 1 ? toParts[0] : (meta.to || '---'));
+    if (!fromStn) fromStn = '---';
+    if (!toStn) toStn = '---';
+
+    let dep = fromStn === '---' ? '---' : (meta.dep || '17:45');
+    let arr = toStn === '---' ? '---' : (meta.arr || '---');
+
+    // Special station-specific connecting pilot / leg timings
+    if (trainNo === '17281' && toStn === 'BZA') {
+      dep = '17:45';
+      arr = '18:50';
+    } else if (trainNo === '12805' && fromStn === 'GNT') {
+      dep = '07:05';
+      arr = '14:00';
+    } else if (trainNo === '17645' && fromStn === 'GNT' && toStn === 'RAL') {
+      dep = '07:30';
+      arr = '08:45';
+    } else if (trainNo === '17646' && fromStn === 'RAL' && toStn === 'GNT') {
+      dep = '05:55';
+      arr = '07:00';
+    } else if (trainNo === '17240' && fromStn === 'BZA' && toStn === 'GNT') {
+      dep = '15:00';
+      arr = '15:40';
+    } else if (trainNo === '12703' && fromStn === 'BZA' && toStn === 'GNT' && rawTokens.some(t => t.includes('17226'))) {
+      dep = '06:20';
+      arr = '07:15';
+    } else if (trainNo === '12703' && fromStn === 'BZA' && toStn === 'GNT') {
+      dep = '23:30';
+      arr = '00:15';
+    }
+
+    const taCalc = calculateAbsenceAndTa(dep, arr, fromStn, toStn, trainNo, 0.7);
+    return {
+      train_no: trainNo,
+      from: fromStn,
+      to: toStn,
+      dep,
+      arr,
+      ta: taCalc ? taCalc.ta_percentage : 0.7
+    };
+  });
+
+  return built;
+}
+
+function dbLinkMatchesHardcodedRows(link, hardcodedRows, categoryId, linkNumber) {
+  if (!link || !link.train_numbers) return true;
+  const rawStr = String(link.train_numbers).trim();
+  const upperRaw = rawStr.toUpperCase();
+  if (['REST', 'R', 'OFF', '-', '--', '---', 'AVL', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(upperRaw) || /non\s*daily/i.test(rawStr)) return true;
+
+  const dbTrains = extractTrainCodesFromLinkStr(rawStr);
+  if (dbTrains.length === 0) return true;
+
+  // Legacy seed display quirk: Link 8/22/36 stores "12733, 20630" or "12734, 12733" with single station pair
+  const fromCount = String(link.from_station || '').split(/[,/]+/).filter(s => s.trim()).length;
+  const toCount = String(link.to_station || '').split(/[,/]+/).filter(s => s.trim()).length;
+  if ([8, 22, 36].includes(Number(linkNumber)) && dbTrains.length === 2 && fromCount <= 1 && toCount <= 1) {
+    return true;
+  }
+
+  if (!hardcodedRows || hardcodedRows.length === 0) return false;
+  const hcTrains = hardcodedRows.map(r => String(r.train_no || '').trim());
+
+  const isAmaravatiEquivalent = (t) => ['18047', '17225', '18048', '17226'].includes(t);
+  const trainsMatch = (dbT, hcT) => {
+    if (dbT === hcT) return true;
+    if ((dbT === '18047' || dbT === '17225') && (hcT === '18047' || hcT === '17225')) return true;
+    if ((dbT === '18048' || dbT === '17226') && (hcT === '18048' || hcT === '17226')) return true;
+    return false;
+  };
+
+  if (dbTrains.length !== hcTrains.length) return false;
+  for (let i = 0; i < dbTrains.length; i++) {
+    const dt = dbTrains[i];
+    const matched = hcTrains.some(ht => trainsMatch(dt, ht));
+    if (!matched) return false;
+  }
+  // Ensure Amaravati hardcoded legs aren't returned if DB has no Amaravati trains
+  const hcHasAmaravati = hcTrains.some(isAmaravatiEquivalent);
+  const dbHasAmaravati = dbTrains.some(isAmaravatiEquivalent);
+  if (hcHasAmaravati !== dbHasAmaravati) return false;
+
+  return true;
+}
+
 /**
  * Exact Link-to-Duty Mapping for Conductors (COR), TTI Sleeper, Ladies Staff, and LR Staff
  */
@@ -570,6 +768,18 @@ function getDutyRowsForLinkNumber(categoryId, linkNumber, link, dateStr = null) 
   if (!link || link.is_rest || !link.train_numbers || link.train_numbers === 'REST' || link.train_numbers === 'OFF') {
     return [];
   }
+
+  const hardcodedRows = getHardcodedDutyRowsForLinkNumber(categoryId, linkNumber, link, dateStr);
+  if (dbLinkMatchesHardcodedRows(link, hardcodedRows, categoryId, linkNumber)) {
+    return hardcodedRows;
+  }
+  // If the link definition in the database has been modified (e.g., Link 15/16/17 changed to 17243/17244),
+  // dynamically generate duty rows from the active DB link so TA/NDA/Diary reflect the live link trains!
+  const dynamicRows = buildDutyRowsFromDbLink(link, dateStr);
+  return dynamicRows.length > 0 ? dynamicRows : hardcodedRows;
+}
+
+function getHardcodedDutyRowsForLinkNumber(categoryId, linkNumber, link, dateStr = null) {
 
   // Fallback: If a COR staff (Cat 1) is assigned a Sleeper link (> 21)
   if (categoryId === 1 && linkNumber > 21) {
@@ -2012,15 +2222,42 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
   const endDateStr = `${year}-${String(month).padStart(2, '0')}-${String(maxDay > 0 ? maxDay : 1).padStart(2, '0')}`;
 
   const rawLinks = await all('SELECT * FROM links ORDER BY category_id ASC, link_number ASC, effective_from ASC');
-  const links = rawLinks.filter(l =>
-    l.status !== 'draft' &&
-    (!l.effective_from || l.effective_from <= endDateStr) &&
-    (!l.effective_to || l.effective_to >= startDateStr)
-  );
+  const links = rawLinks.filter(l => {
+    const effFrom = toDateKeyStr(l.effective_from);
+    const effTo = toDateKeyStr(l.effective_to);
+    return (
+      l.status !== 'draft' &&
+      (!effFrom || effFrom <= endDateStr) &&
+      (!effTo || effTo >= startDateStr)
+    );
+  });
   const linkMap = {};
   links.forEach(l => {
     linkMap[`${l.category_id}_${l.link_number}`] = l;
   });
+  const getLinkForDate = (catId, linkNo, dIso) => {
+    const cNum = parseInt(catId, 10);
+    const lNum = parseInt(linkNo, 10);
+    const dateMatched = links.filter(l => {
+      if (parseInt(l.category_id, 10) !== cNum || parseInt(l.link_number, 10) !== lNum) return false;
+      const effFrom = toDateKeyStr(l.effective_from);
+      const effTo = toDateKeyStr(l.effective_to);
+      return (!effFrom || effFrom <= dIso) && (!effTo || effTo >= dIso);
+    });
+    if (dateMatched.length > 0) return dateMatched[dateMatched.length - 1];
+    return linkMap[`${cNum}_${lNum}`] || linkMap[lNum];
+  };
+  const getActiveLinksForDate = (dIso) => {
+    const byKey = {};
+    links.forEach(l => {
+      const effFrom = toDateKeyStr(l.effective_from);
+      const effTo = toDateKeyStr(l.effective_to);
+      if ((!effFrom || effFrom <= dIso) && (!effTo || effTo >= dIso)) {
+        byKey[`${l.category_id}_${l.link_number}`] = l;
+      }
+    });
+    return Object.values(byKey);
+  };
 
   // Cached train runs for live timings
   const cachedRuns = await all(
@@ -2237,34 +2474,36 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
           }
           const offset = getDayOffset(curAnchor, dateStrIso);
           origLinkNum = getBaseLinkNumber(staff.row_position, offset, curCycle);
-          const origLink = linkMap[`${category.id}_${origLinkNum}`] || linkMap[origLinkNum];
+          const origLink = getLinkForDate(category.id, origLinkNum, dateStrIso);
           origIsRest = !origLink || origLink.is_rest === 1 || isRestString(origLink.train_numbers);
+          const origDbTrainStr = origLink ? String(origLink.train_numbers || '') : '';
+          const origIsAmaravati = /\b(18047|18048|17225|17226)\b/.test(origDbTrainStr);
           if (!origIsRest) {
-            if (category.id === 1 && origLinkNum === 15) {
+            if (origIsAmaravati && category.id === 1 && origLinkNum === 15) {
               origTrain = is18047Day(dateStrIso) ? '67230, 18047' : '67230, 17225';
-            } else if (category.id === 1 && origLinkNum === 16) {
+            } else if (origIsAmaravati && category.id === 1 && origLinkNum === 16) {
               const dow = new Date(dateStrIso + 'T00:00:00').getDay();
               const inT = (dow === 0 || dow === 2 || dow === 5) ? '17225' : '18047';
               const retT = is18048Day(dateStrIso) ? '18048' : '17226';
               origTrain = `${inT}, ${retT}`;
-            } else if (category.id === 1 && origLinkNum === 17) {
+            } else if (origIsAmaravati && category.id === 1 && origLinkNum === 17) {
               const retT = is18048Day(dateStrIso) ? '18048' : '17226';
               origTrain = `${retT}, 57201`;
-            } else if (category.id === 2 && origLinkNum === 50) {
+            } else if (origIsAmaravati && category.id === 2 && origLinkNum === 50) {
               origTrain = is18047Day(dateStrIso) ? '67230, 18047' : '67230, 17225';
-            } else if (category.id === 2 && origLinkNum === 51) {
+            } else if (origIsAmaravati && category.id === 2 && origLinkNum === 51) {
               const dow = new Date(dateStrIso + 'T00:00:00').getDay();
               const inT = (dow === 0 || dow === 2 || dow === 5) ? '17225' : '18047';
               const retT = is18048Day(dateStrIso) ? '18048' : '17226';
               origTrain = `${inT}, ${retT}`;
-            } else if (category.id === 2 && origLinkNum === 52) {
+            } else if (origIsAmaravati && category.id === 2 && origLinkNum === 52) {
               const retT = is18048Day(dateStrIso) ? '18048' : '17226';
               origTrain = `${retT}, 12703`;
-            } else if (category.id === 2 && (origLinkNum === 53 || origLinkNum === 60)) {
+            } else if (category.id === 2 && (origLinkNum === 53 || origLinkNum === 60) && /non[\s_-]*daily/i.test(origDbTrainStr)) {
               origTrain = '22882';
-            } else if (category.id === 2 && (origLinkNum === 54 || origLinkNum === 61)) {
+            } else if (category.id === 2 && (origLinkNum === 54 || origLinkNum === 61) && /non[\s_-]*daily/i.test(origDbTrainStr)) {
               origTrain = '17221';
-            } else if (category.id === 2 && (origLinkNum === 55 || origLinkNum === 62)) {
+            } else if (category.id === 2 && (origLinkNum === 55 || origLinkNum === 62) && /non[\s_-]*daily/i.test(origDbTrainStr)) {
               origTrain = '17069';
             } else {
               origTrain = origLink ? (origLink.train_numbers || 'REST') : 'REST';
@@ -2318,7 +2557,7 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
             const nextLink = setDetails.remainingLinks[0];
             linkNum = nextLink;
             const targetCatId = lastTargetCat || category.id;
-            duties = getDutyRowsForLinkNumber(targetCatId, nextLink, linkMap[`${targetCatId}_${nextLink}`] || linkMap[nextLink], dateStrIso);
+            duties = getDutyRowsForLinkNumber(targetCatId, nextLink, getLinkForDate(targetCatId, nextLink, dateStrIso), dateStrIso);
             const joinedSet = (setDetails as any).setLinks ? (setDetails as any).setLinks.join('->') : ((setDetails as any).set ? (setDetails as any).set.join('->') : '');
             const isNaturalSchedule = (origLinkNum === nextLink && targetCatId === category.id);
             const derivedRemark = isNaturalSchedule ? 'Regular Cyclic Duty' : `Return Leg of Multi-Day Link #${nextLink} (Set: ${joinedSet})`;
@@ -2336,7 +2575,7 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
               remarks: remarksStr,
               overrideDuty,
               muster,
-              allLinks: Object.values(linkMap),
+              allLinks: getActiveLinksForDate(dateStrIso),
               dateStr: dateStrIso,
               categoryId: category.id
             });
@@ -2751,6 +2990,43 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
   }
 
   // Seamlessly merge savedEntries with approvedClaims for any dates not present in savedEntries
+  // Also auto-refresh dates where savedEntries ONLY hold stale 'Regular Cyclic Duty' rows matching old links
+  // while freshly generated approvedClaims now reflect updated master link definitions.
+  const approvedByDate = {};
+  if (approvedClaims && approvedClaims.length > 0) {
+    approvedClaims.forEach(c => {
+      if (!approvedByDate[c.duty_date]) approvedByDate[c.duty_date] = [];
+      approvedByDate[c.duty_date].push(c);
+    });
+  }
+  const savedByDateRaw = {};
+  if (savedEntries && savedEntries.length > 0) {
+    savedEntries.forEach(r => {
+      const dIso = resolveDutyDateIso(r);
+      if (dIso) {
+        if (!savedByDateRaw[dIso]) savedByDateRaw[dIso] = [];
+        savedByDateRaw[dIso].push(r);
+      }
+    });
+  }
+  const staleLinkDates = new Set();
+  Object.keys(savedByDateRaw).forEach(dIso => {
+    const sRows = savedByDateRaw[dIso];
+    const aRows = approvedByDate[dIso];
+    if (!aRows || aRows.length === 0) return;
+    const allSavedRegular = sRows.every(r => !r.remarks || r.remarks.trim() === 'Regular Cyclic Duty');
+    const allFreshRegular = aRows.every(c => !c.remarks || c.remarks.trim() === 'Regular Cyclic Duty');
+    if (allSavedRegular && allFreshRegular) {
+      const savedSet = sRows.map(r => String(r.train_no || '').trim()).filter(Boolean).sort().join(',');
+      const freshSet = aRows.map(c => String(c.train_no || '').trim()).filter(Boolean).sort().join(',');
+      const hasLegacyAmaravati = sRows.some(r => ['18047', '18048', '17226', '57201', '67230'].includes(String(r.train_no || '').trim()));
+      const freshIsDifferentNonAmaravati = freshSet && freshSet !== savedSet && !aRows.some(c => ['18047', '18048', '17226', '57201', '67230'].includes(String(c.train_no || '').trim()));
+      if (hasLegacyAmaravati && freshIsDifferentNonAmaravati) {
+        staleLinkDates.add(dIso);
+      }
+    }
+  });
+
   const sourceRows = [];
   const savedDateSet = new Set();
   const seenDutyKeys = new Set();
@@ -2758,6 +3034,9 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
     savedEntries.forEach(r => {
       const dIso = resolveDutyDateIso(r);
       if (dIso) {
+        if (staleLinkDates.has(dIso)) {
+          return;
+        }
         const ov = staffOverrideMap[dIso];
         const isStandby = ov && (ov.status === 'AVAILABLE_FOR_BOOKING' || (ov.reason && (ov.reason.toLowerCase().includes('available for booking') || ov.reason.toLowerCase().includes('available for other duty') || ov.reason.toLowerCase().includes('removed from link') || ov.reason.toLowerCase().includes('relieved to hq'))));
         let journalAnchor = category.anchor_date;
