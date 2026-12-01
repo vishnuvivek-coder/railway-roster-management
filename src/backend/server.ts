@@ -10294,7 +10294,9 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     } else {
       // CUSTOM_TRAIN
       targetLink = link_number ? parseInt(link_number, 10) : null;
-      linkStatus = 'CHANGED_LINK';
+      linkStatus = targetLink ? 'CHANGED_LINK' : 'EXTRA_CREW';
+      isExtra = targetLink ? 0 : 1;
+      extraTrainNo = targetLink ? null : (finalTrainOut ? (finalTrainReturn ? `${finalTrainOut} / ${finalTrainReturn}` : finalTrainOut) : null);
       dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : (remarks || 'Custom Duty');
       bookingReason = remarks || `Worked Train ${dutyLabel}`;
       syncDetails = { targetTrain: finalTrainOut, targetLink, remarks: bookingReason };
@@ -12468,11 +12470,34 @@ app.get('/api/roster', async (req, res) => {
                   pairNo: `${ndMatch.outTrain}/${ndMatch.returnTrain}`
                 };
               } else {
-                customTrainNo = directOv.extra_train_no || 'EXTRA';
-                customFrom = 'GNT';
-                customTo = '---';
-                customCoaches = '-';
-                customSetType = 'Extra Crew';
+                const rawTr = String(directOv.extra_train_no || 'EXTRA').trim();
+                const primaryTr = rawTr.split('/')[0].trim();
+                const ndt = nonDailyTrains.find(n => String(n.train_number).includes(primaryTr) || primaryTr.includes(String(n.train_number)));
+                const matchedLink = !ndt ? allLinks.find(l =>
+                  l.category_id !== 4 &&
+                  l.train_numbers &&
+                  (l.train_numbers.includes(primaryTr) || rawTr.includes(l.train_numbers)) &&
+                  (!l.effective_from || l.effective_from <= d.dateString) &&
+                  (!l.effective_to || l.effective_to >= d.dateString)
+                ) : null;
+
+                customTrainNo = rawTr;
+                if (ndt) {
+                  customFrom = ndt.departure_station || ndt.from_station || 'GNT';
+                  customTo = ndt.arrival_station || ndt.to_station || '---';
+                  customCoaches = ndt.coaches || 'SL / AC';
+                  customSetType = `Non-Daily Train ${customTrainNo}`;
+                } else if (matchedLink) {
+                  customFrom = matchedLink.from_station || 'GNT';
+                  customTo = matchedLink.to_station || '---';
+                  customCoaches = matchedLink.coaches || '-';
+                  customSetType = directOv.is_extra ? `Extra Crew (Link #${matchedLink.link_number})` : (matchedLink.set_type || `Link #${matchedLink.link_number}`);
+                } else {
+                  customFrom = 'GNT';
+                  customTo = '---';
+                  customCoaches = '-';
+                  customSetType = 'Extra Crew';
+                }
                 overrideReason = directOv.reason || `Assigned to Extra Train ${customTrainNo}`;
                 lastAssignedNonDaily = null;
               }

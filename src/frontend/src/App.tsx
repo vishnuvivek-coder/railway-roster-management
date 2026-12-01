@@ -7358,7 +7358,10 @@ export default function App() {
                                         )}
                                       </button>
                                     )}
-                                    {isAdmin && (
+                                    {(isAdmin || (isEmployee && (
+                                      String(staffRow.staffId) === String(currentUser?.staff_id) ||
+                                      (currentUser?.name && staffRow.staffName && currentUser.name.trim().toUpperCase() === staffRow.staffName.trim().toUpperCase())
+                                    ))) && (
                                       <button
                                         type="button"
                                         className="btn btn-secondary"
@@ -7369,7 +7372,7 @@ export default function App() {
                                           categoryId: parseInt(selectedCatId, 10),
                                           actualLinkNumber: cell.actualLinkNumber,
                                           calculatedLinkNumber: cell.calculatedLinkNumber,
-                                          train_numbers: cell.train_numbers,
+                                          train_numbers: (workedTrainName && workedTrainName !== '-') ? workedTrainName : cell.train_numbers,
                                           status: cell.status,
                                           substituteStaffId: cell.substituteStaffId,
                                           substituteName: cell.substituteName,
@@ -7389,7 +7392,7 @@ export default function App() {
                                           border: '1px solid var(--border-gold)',
                                           cursor: 'pointer'
                                         }}
-                                        title="Edit Duty Status / Sick / Leave / Changed Link"
+                                        title={isAdmin ? 'Edit Duty Status / Sick / Leave / Changed Link' : 'Edit My Worked Train / Duty'}
                                       >
                                         ✏️ Edit
                                       </button>
@@ -17235,6 +17238,7 @@ export default function App() {
           onSuccess={(msg) => {
             onDutyEditSuccess(msg);
             if (activeTab === 'daily-summary' || activeTab === 'daily') fetchDailyDuties();
+            if (selectedStaffId) fetchMovementTaStatus(selectedStaffId);
           }}
         />
       )}
