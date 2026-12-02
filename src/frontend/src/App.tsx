@@ -1711,6 +1711,9 @@ export default function App() {
 
   const handleClaimTa = async (staffId: string | number, targetDate: string | null = null) => {
     if (!staffId) return;
+    if (targetDate && movementTaStatus?.claimedDates?.[targetDate]) {
+      return;
+    }
     setClaimingTa(true);
     if (targetDate) setClaimingTaDate(targetDate);
     setMovementTaFeedback(null);
@@ -6646,40 +6649,63 @@ export default function App() {
                       <div style={{ display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap' }}>
                         {/* TA Claim Controls in Staff Movement Header */}
                         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                          <button
-                            type="button"
-                            className="btn btn-primary"
-                            onClick={() => handleClaimTa(staffRow.staffId)}
-                            disabled={claimingTa}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-                              color: '#ffffff',
-                              border: '1px solid #10b981',
-                              borderRadius: '8px',
-                              padding: '9px 18px',
-                              fontWeight: 700,
-                              fontSize: '0.92rem',
-                              cursor: claimingTa ? 'not-allowed' : 'pointer',
-                              boxShadow: '0 4px 12px rgba(16, 185, 129, 0.35)',
-                              transition: 'all 0.2s ease'
-                            }}
-                            title="Calculate precise TA and note all duties in the TA Document"
-                          >
-                            {claimingTa && !claimingTaDate ? (
-                              <>
-                                <span className="spinner-border spinner-border-sm" style={{ width: '0.9rem', height: '0.9rem', border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite' }} />
-                                <span>Calculating & Noting TA...</span>
-                              </>
-                            ) : (
-                              <>
-                                <span style={{ fontSize: '1.1rem' }}>💰</span>
-                                <span>Claim TA</span>
-                              </>
-                            )}
-                          </button>
+                          {(() => {
+                            const workingDays = (staffRow.days || []).filter((c: any) => {
+                              const workedTrain = c.effective_train_numbers || c.actual_train_numbers || c.train_numbers;
+                              return ['DUTY', 'SUBSTITUTE', 'CHANGED_LINK', 'EXTRA_CREW', 'SHIFTED', 'UTILISED_ADVANCE'].includes(c.status) &&
+                                workedTrain &&
+                                !['REST', 'SPARE (HQ)', '-', 'SICK', 'LEAVE', 'CR', 'ABSENT', 'REASON LATER'].includes(workedTrain);
+                            });
+                            const unclaimedDaysCount = workingDays.filter((c: any) => !movementTaStatus?.claimedDates?.[c.date]).length;
+                            const hasClaimedAny = Boolean(movementTaStatus?.claimedDates && Object.keys(movementTaStatus.claimedDates).length > 0);
+                            const allTaCalculated = hasClaimedAny && (workingDays.length === 0 || unclaimedDaysCount === 0);
+                            const isDisabled = claimingTa || allTaCalculated;
+
+                            return (
+                              <button
+                                type="button"
+                                className="btn btn-primary"
+                                onClick={() => { if (!isDisabled) handleClaimTa(staffRow.staffId); }}
+                                disabled={isDisabled}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  background: allTaCalculated
+                                    ? 'rgba(16, 185, 129, 0.16)'
+                                    : 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                                  color: allTaCalculated ? '#10b981' : '#ffffff',
+                                  border: allTaCalculated ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid #10b981',
+                                  borderRadius: '8px',
+                                  padding: '9px 18px',
+                                  fontWeight: 700,
+                                  fontSize: '0.92rem',
+                                  cursor: isDisabled ? 'default' : 'pointer',
+                                  opacity: allTaCalculated ? 0.92 : 1,
+                                  boxShadow: allTaCalculated ? 'none' : '0 4px 12px rgba(16, 185, 129, 0.35)',
+                                  transition: 'all 0.2s ease'
+                                }}
+                                title={allTaCalculated ? 'TA is already calculated and noted in TA Document' : 'Calculate TA for unclaimed duties and note in TA Document'}
+                              >
+                                {claimingTa && !claimingTaDate ? (
+                                  <>
+                                    <span className="spinner-border spinner-border-sm" style={{ width: '0.9rem', height: '0.9rem', border: '2px solid #fff', borderTopColor: 'transparent', borderRadius: '50%', display: 'inline-block', animation: 'spin 0.8s linear infinite' }} />
+                                    <span>Calculating & Noting TA...</span>
+                                  </>
+                                ) : allTaCalculated ? (
+                                  <>
+                                    <span>✓</span>
+                                    <span>TA Calculated</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <span style={{ fontSize: '1.1rem' }}>💰</span>
+                                    <span>Claim TA</span>
+                                  </>
+                                )}
+                              </button>
+                            );
+                          })()}
 
                           {movementTaStatus && movementTaStatus.totalAmount > 0 && (
                             <button
@@ -7315,8 +7341,8 @@ export default function App() {
                                     {isWorkingTrain && (
                                       <button
                                         type="button"
-                                        onClick={() => handleClaimTa(staffRow.staffId, cell.date)}
-                                        disabled={claimingTa && claimingTaDate === cell.date}
+                                        onClick={() => { if (!rowClaimedInfo) handleClaimTa(staffRow.staffId, cell.date); }}
+                                        disabled={Boolean(rowClaimedInfo) || (claimingTa && claimingTaDate === cell.date)}
                                         style={{
                                           display: 'inline-flex',
                                           alignItems: 'center',
@@ -7328,10 +7354,10 @@ export default function App() {
                                           background: rowClaimedInfo ? 'rgba(16, 185, 129, 0.16)' : 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
                                           color: rowClaimedInfo ? '#10b981' : '#ffffff',
                                           border: rowClaimedInfo ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid #10b981',
-                                          cursor: (claimingTa && claimingTaDate === cell.date) ? 'not-allowed' : 'pointer',
+                                          cursor: rowClaimedInfo ? 'default' : ((claimingTa && claimingTaDate === cell.date) ? 'not-allowed' : 'pointer'),
                                           transition: 'all 0.15s ease'
                                         }}
-                                        title={rowClaimedInfo ? 'TA already noted. Click to re-claim/update.' : `Claim TA for ${cell.date} (${workedTrainName})`}
+                                        title={rowClaimedInfo ? 'TA already calculated and noted in TA Document.' : `Claim TA for ${cell.date} (${workedTrainName})`}
                                       >
                                         {claimingTa && claimingTaDate === cell.date ? (
                                           <span>⏳ Claiming...</span>

@@ -15652,30 +15652,65 @@ app.post('/api/documents/ta/claim/:staffId', authenticateToken, requireAdminOrSe
     const startDate = start_date || `${y}-${String(m).padStart(2, '0')}-01`;
     const endDate = end_date || `${y}-${String(m).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
-    // Generate exact TA Journal rows using precise railway rules
-    // (generateStaffTaJournal internally recalculates ta_approvals across all covered months)
-    const journal = await generateStaffTaJournal({ get, all, run }, staffId, y, m, startDate, endDate);
-    if (!journal || !journal.rows) {
-      return res.status(404).json({ error: 'Could not generate TA journal for staff member.' });
+    // Check which dates already have calculated/saved TA so we never recalculate them
+    const existingApprovedRows = await all(
+      `SELECT DISTINCT duty_date FROM ta_approvals
+       WHERE staff_id = ? AND duty_date >= ? AND duty_date <= ? AND status = 'APPROVED'
+         AND train_no IS NOT NULL AND train_no NOT IN ('---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY')`,
+      [staffId, startDate, endDate]
+    );
+    const existingSavedRows = await all(
+      `SELECT DISTINCT duty_date FROM ta_entries
+       WHERE staff_id = ? AND duty_date >= ? AND duty_date <= ?
+         AND train_no IS NOT NULL AND train_no NOT IN ('---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY')`,
+      [staffId, startDate, endDate]
+    );
+    const existingClaimedDates = new Set<string>();
+    for (const r of [...existingApprovedRows, ...existingSavedRows]) {
+      if (r && r.duty_date) existingClaimedDates.add(String(r.duty_date));
     }
 
-    // 3. Filter rows to valid worked duties (not leave, valid train)
-    let targetRows = journal.rows.filter(r => !r.is_leave && r.train_no && !['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(r.train_no));
-    if (duty_date) {
-      targetRows = targetRows.filter(r => (r.duty_date === duty_date || r.date_iso === duty_date));
-    }
-
-    if (targetRows.length === 0) {
+    if (duty_date && existingClaimedDates.has(String(duty_date))) {
       return res.status(200).json({
-        success: false,
-        message: duty_date ? `No eligible working duty found on ${duty_date} for TA claim.` : 'No eligible working duty found in the selected period for TA claim.',
+        success: true,
+        alreadyClaimed: true,
+        message: `TA for ${duty_date} is already calculated and saved.`,
         claimedCount: 0,
         totalAmount: 0,
         rows: []
       });
     }
 
-    // 4. Update ta_approvals to status='APPROVED' for these duties
+    // Generate exact TA Journal rows using precise railway rules only for unclaimed dates
+    const journal = await generateStaffTaJournal({ get, all, run }, staffId, y, m, startDate, endDate);
+    if (!journal || !journal.rows) {
+      return res.status(404).json({ error: 'Could not generate TA journal for staff member.' });
+    }
+
+    // 3. Filter rows to valid worked duties (not leave, valid train) that are NOT already claimed
+    let targetRows = journal.rows.filter(r => !r.is_leave && r.train_no && !['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(r.train_no));
+    if (duty_date) {
+      targetRows = targetRows.filter(r => (r.duty_date === duty_date || r.date_iso === duty_date));
+    }
+    targetRows = targetRows.filter(r => {
+      const dIso = r.duty_date || r.date_iso;
+      return !dIso || !existingClaimedDates.has(String(dIso));
+    });
+
+    if (targetRows.length === 0) {
+      return res.status(200).json({
+        success: true,
+        alreadyClaimed: existingClaimedDates.size > 0,
+        message: existingClaimedDates.size > 0
+          ? 'TA is already calculated for all working duties in this period.'
+          : (duty_date ? `No eligible working duty found on ${duty_date} for TA claim.` : 'No eligible working duty found in the selected period for TA claim.'),
+        claimedCount: 0,
+        totalAmount: 0,
+        rows: []
+      });
+    }
+
+    // 4. Update ta_approvals to status='APPROVED' for newly claimed duties only
     for (const r of targetRows) {
       const dIso = r.duty_date || r.date_iso;
       const tNo = r.train_no;
@@ -15691,15 +15726,15 @@ app.post('/api/documents/ta/claim/:staffId', authenticateToken, requireAdminOrSe
       );
     }
 
-    // 5. Also note permanently into ta_entries (official TA Document table)
-    if (duty_date) {
-      await run('DELETE FROM ta_entries WHERE staff_id = ? AND duty_date = ?', [staffId, duty_date]);
-    } else {
-      await run('DELETE FROM ta_entries WHERE staff_id = ? AND duty_date >= ? AND duty_date <= ?', [staffId, startDate, endDate]);
+    // 5. Note only newly claimed duties into ta_entries (never delete/recalculate already-claimed dates)
+    const targetDates = Array.from(new Set(targetRows.map(r => r.duty_date || r.date_iso).filter(Boolean)));
+    for (const dIso of targetDates) {
+      await run('DELETE FROM ta_entries WHERE staff_id = ? AND duty_date = ?', [staffId, dIso]);
     }
+    const maxOrderRow = await get('SELECT COALESCE(MAX(row_order), 0) as maxOrder FROM ta_entries WHERE staff_id = ?', [staffId]);
 
     const defaultObjText = (journal.employee?.category_id === 1) ? 'MANNING AC COACHES' : 'MANNING SLEEPER COACHES';
-    let savedRowOrder = 0;
+    let savedRowOrder = Number(maxOrderRow?.maxOrder || 0);
     const seenDedupe = new Set();
     for (const item of targetRows) {
       const dutyDate = item.duty_date || item.date_iso;
@@ -15772,7 +15807,7 @@ app.post('/api/documents/ta/claim/:staffId', authenticateToken, requireAdminOrSe
 
     res.json({
       success: true,
-      message: `TA claimed and noted in TA Document successfully! Total: ₹${totalAmount.toLocaleString('en-IN')} across ${targetRows.length} duty(s).`,
+      message: `TA claimed and noted in TA Document successfully for ${targetRows.length} duty(s).`,
       staffId,
       staffName: staffLabel,
       claimedCount: targetRows.length,
