@@ -7181,7 +7181,7 @@ export default function App() {
                                         fontWeight: 700 
                                       }}>
                                         {rowClaimedInfo 
-                                          ? `💰 TA Claimed: ₹${rowClaimedInfo.claim_amount} (${Math.round((rowClaimedInfo.ta_percentage || 1) * 100)}%)` 
+                                          ? `💰 TA Claimed (${Math.round((rowClaimedInfo.ta_percentage || 1) * 100)}%)` 
                                           : '💰 Ready to Claim'}
                                       </span>
                                     </div>
@@ -7233,7 +7233,7 @@ export default function App() {
                                         fontWeight: 700 
                                       }}>
                                         {rowClaimedInfo 
-                                          ? `💰 TA Claimed: ₹${rowClaimedInfo.claim_amount} (${Math.round((rowClaimedInfo.ta_percentage || 1) * 100)}%)` 
+                                          ? `💰 TA Claimed (${Math.round((rowClaimedInfo.ta_percentage || 1) * 100)}%)` 
                                           : '💰 Ready to Claim'}
                                       </span>
                                     </div>
@@ -7341,14 +7341,14 @@ export default function App() {
                                           cursor: (claimingTa && claimingTaDate === cell.date) ? 'not-allowed' : 'pointer',
                                           transition: 'all 0.15s ease'
                                         }}
-                                        title={rowClaimedInfo ? `TA already noted: ₹${rowClaimedInfo.claim_amount}. Click to re-claim/update.` : `Claim TA for ${cell.date} (${workedTrainName})`}
+                                        title={rowClaimedInfo ? 'TA already noted. Click to re-claim/update.' : `Claim TA for ${cell.date} (${workedTrainName})`}
                                       >
                                         {claimingTa && claimingTaDate === cell.date ? (
                                           <span>⏳ Claiming...</span>
                                         ) : rowClaimedInfo ? (
                                           <>
                                             <span>✓</span>
-                                            <span>Claimed (₹{rowClaimedInfo.claim_amount})</span>
+                                            <span>Claimed</span>
                                           </>
                                         ) : (
                                           <>
