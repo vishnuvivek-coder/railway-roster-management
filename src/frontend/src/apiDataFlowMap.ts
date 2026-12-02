@@ -149,6 +149,14 @@ export const TAB_ROUTE_DIRECTORY: TabRouteEntry[] = [
     icon: '💰'
   },
   {
+    path: '/documents/remittance',
+    aliases: ['/documents/mr-statement', '/mr-statement', '/remittance'],
+    activeTab: 'documents',
+    docSubTab: 'remittance',
+    label: 'MR Statement (Documents Hub)',
+    icon: '💵'
+  },
+  {
     path: '/documents/muster',
     aliases: ['/individual-muster', '/documents/individual-muster'],
     activeTab: 'documents',

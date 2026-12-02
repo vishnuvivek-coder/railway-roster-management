@@ -16884,8 +16884,8 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
           item.eft_from || '',
           item.eft_to || '',
           item.total_issued !== null && item.total_issued !== undefined && item.total_issued !== '' ? parseInt(item.total_issued, 10) : null,
-          item.no_of_cases !== null && item.no_of_cases !== undefined && item.no_of_cases !== '' ? parseInt(item.no_of_cases, 10) : null,
-          item.collected_rs !== null && item.collected_rs !== undefined && item.collected_rs !== '' ? parseFloat(item.collected_rs) : null,
+          (item.cases_count ?? item.no_of_cases) !== null && (item.cases_count ?? item.no_of_cases) !== undefined && (item.cases_count ?? item.no_of_cases) !== '' ? parseInt(item.cases_count ?? item.no_of_cases, 10) : null,
+          (item.collected_amount ?? item.collected_rs) !== null && (item.collected_amount ?? item.collected_rs) !== undefined && (item.collected_amount ?? item.collected_rs) !== '' ? parseFloat(item.collected_amount ?? item.collected_rs) : null,
           item.gst_cases !== null && item.gst_cases !== undefined && item.gst_cases !== '' ? parseInt(item.gst_cases, 10) : null,
           item.gst_amount !== null && item.gst_amount !== undefined && item.gst_amount !== '' ? parseFloat(item.gst_amount) : null,
           item.total_amount !== null && item.total_amount !== undefined && item.total_amount !== '' ? parseFloat(item.total_amount) : null,
@@ -16928,10 +16928,13 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
     const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staffName || 'Employee');
     const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staffName} (PF: ${req.user?.username || ''})`;
 
+    // Sync Diary Remittance Particulars & EFT Foils -> MR Statement (general_summary_remittance)
+    await syncDiaryEntriesToRemittance({ get, all, run }, staffId, month_year);
+
     await logAudit(
       actorRole,
       'SAVE_DIARY',
-      `Saved EFT Diary Statement for ${staffName} (${month_year}): ${entries.length} row(s) saved and synchronized to TA, NDA & Daily Earnings - ${editorSuffix}`,
+      `Saved EFT Diary Statement for ${staffName} (${month_year}): ${entries.length} row(s) saved and synchronized to TA, NDA, Daily Earnings & MR Statement - ${editorSuffix}`,
       {
         staffId,
         staffName,
@@ -16988,6 +16991,389 @@ app.delete('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSel
 // GENERAL SUMMARY CUM REMITTANCE DOCUMENT
 // ==========================================
 
+function normalizeRemitShortDate(val: any): string {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  const isoMatch = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (isoMatch) {
+    return `${parseInt(isoMatch[3], 10)}/${parseInt(isoMatch[2], 10)}/${isoMatch[1].slice(-2)}`;
+  }
+  const slashMatch = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (slashMatch) {
+    const yy = slashMatch[3].length === 4 ? slashMatch[3].slice(-2) : slashMatch[3].padStart(2, '0');
+    return `${parseInt(slashMatch[1], 10)}/${parseInt(slashMatch[2], 10)}/${yy}`;
+  }
+  return s.toUpperCase();
+}
+
+function mergeEftFoilRangesFromDiary(diaryRows: any[]) {
+  const ranges: Array<{ from: string; to: string; total: string }> = [];
+  for (const r of diaryRows || []) {
+    const fStr = String(r.eft_from || '').trim();
+    const tStr = String(r.eft_to || '').trim();
+    const issued = r.total_issued !== null && r.total_issued !== undefined && r.total_issued !== '' ? parseInt(r.total_issued, 10) : NaN;
+    if (!fStr && !tStr && isNaN(issued)) continue;
+    const fNum = parseInt(fStr, 10);
+    const tNum = parseInt(tStr, 10);
+    let totalCount = !isNaN(issued) ? issued : (!isNaN(fNum) && !isNaN(tNum) && tNum >= fNum ? (tNum - fNum + 1) : NaN);
+
+    if (ranges.length > 0 && !isNaN(fNum) && !isNaN(tNum)) {
+      const prev = ranges[ranges.length - 1];
+      const prevF = parseInt(prev.from, 10);
+      const prevT = parseInt(prev.to, 10);
+      if (!isNaN(prevF) && !isNaN(prevT) && prevT + 1 === fNum && tNum >= fNum) {
+        prev.to = tStr;
+        prev.total = String(tNum - prevF + 1);
+        continue;
+      }
+    }
+    ranges.push({
+      from: fStr,
+      to: tStr,
+      total: !isNaN(totalCount) && totalCount > 0 ? String(totalCount) : ''
+    });
+  }
+  return ranges;
+}
+
+function buildRemittancePayloadFromDiary(diaryRows: any[], staffRow: any, monthYearStr: string, year: number, month: number, existingData: any = null) {
+  const nonEmptyDiaryRemits = (diaryRows || []).filter((entry: any) => {
+    const hasMr = String(entry.remit_mr_no || '').trim() !== '';
+    const hasDate = String(entry.remit_date || '').trim() !== '';
+    const hasStn = String(entry.remit_station || '').trim() !== '';
+    const hasAmt = entry.remit_amount !== null && entry.remit_amount !== undefined && String(entry.remit_amount).trim() !== '';
+    return hasMr || hasDate || hasStn || hasAmt;
+  });
+
+  const cashRemittanceRows: any[] = [];
+  const totalCashRowSlots = Math.max(26, nonEmptyDiaryRemits.length);
+  for (let i = 0; i < totalCashRowSlots; i++) {
+    const entry = nonEmptyDiaryRemits[i];
+    if (entry) {
+      cashRemittanceRows.push({
+        slNo: String(i + 1),
+        mrNumber: String(entry.remit_mr_no || '').trim(),
+        date: String(entry.remit_date || entry.date_str || '').trim(),
+        rmtdStn: String(entry.remit_station || '').trim().toUpperCase(),
+        totalAmount: (entry.remit_amount !== null && entry.remit_amount !== undefined && String(entry.remit_amount).trim() !== '') ? String(entry.remit_amount) : ''
+      });
+    } else {
+      cashRemittanceRows.push({
+        slNo: i < 14 ? String(i + 1) : '',
+        mrNumber: '',
+        date: '',
+        rmtdStn: '',
+        totalAmount: ''
+      });
+    }
+  }
+
+  const derivedFoils = mergeEftFoilRangesFromDiary(diaryRows);
+  let eftFoilsRows = existingData?.eftFoilsRows && Array.isArray(existingData.eftFoilsRows) && existingData.eftFoilsRows.length > 0
+    ? existingData.eftFoilsRows
+    : [
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' }
+      ];
+  if (derivedFoils.length > 0) {
+    eftFoilsRows = [];
+    const maxFoils = Math.max(6, derivedFoils.length);
+    for (let i = 0; i < maxFoils; i++) {
+      eftFoilsRows.push(derivedFoils[i] || { from: '', to: '', total: '' });
+    }
+  }
+
+  const cancelledFoilsRows = existingData?.cancelledFoilsRows && Array.isArray(existingData.cancelledFoilsRows)
+    ? existingData.cancelledFoilsRows
+    : [
+        { from: '', to: '', total: '' },
+        { from: '', to: 'NIL', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' },
+        { from: '', to: '', total: '' }
+      ];
+
+  const otherZoneRows = existingData?.otherZoneRows && Array.isArray(existingData.otherZoneRows)
+    ? existingData.otherZoneRows
+    : Array.from({ length: 11 }, () => ({ date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' }));
+
+  let initialEftCash = 0;
+  cashRemittanceRows.forEach(r => {
+    const val = parseFloat(r.totalAmount);
+    if (!isNaN(val)) initialEftCash += val;
+  });
+  const otherCashVal = parseFloat(existingData?.amounts?.otherCash || '0') || 0;
+  const totalFoilsCount = eftFoilsRows.reduce((s: number, f: any) => s + (parseInt(f.total, 10) || 0), 0);
+
+  const enclosures = {
+    comT12: totalFoilsCount > 0 ? String(totalFoilsCount) : (existingData?.enclosures?.comT12 || ''),
+    noOfMrs: nonEmptyDiaryRemits.length > 0 ? String(nonEmptyDiaryRemits.length) : '',
+    comR19: existingData?.enclosures?.comR19 || '',
+    otherEnclosures: existingData?.enclosures?.otherEnclosures ?? '--'
+  };
+
+  const amounts = {
+    eftCash: initialEftCash > 0 ? String(initialEftCash) : '',
+    otherCash: existingData?.amounts?.otherCash || '',
+    total: (initialEftCash + otherCashVal) > 0 ? String(initialEftCash + otherCashVal) : '0'
+  };
+
+  const monthNames = [
+    'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
+    'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'
+  ];
+  const monthName = monthNames[month - 1] || '';
+
+  return {
+    staffId: staffRow.id,
+    year,
+    month,
+    monthName,
+    headerMonthText: existingData?.headerMonthText || monthName,
+    monthYear: monthYearStr,
+    headerTitleOf: existingData?.headerTitleOf && existingData.headerTitleOf !== 'K V RAMANA RAO' ? existingData.headerTitleOf : staffRow.name,
+    employeeMeta: {
+      name: staffRow.name,
+      designation: staffRow.designation,
+      hqStation: staffRow.hq_station || 'GNT',
+      pfNo: staffRow.pf_no || '',
+      billUnit: staffRow.bill_unit || '',
+      designationSign: `${staffRow.designation || 'CTI'}/SL/${staffRow.hq_station || 'GNT'}`,
+      signatureData: staffRow.signature_data
+    },
+    cashRemittanceRows,
+    eftFoilsRows,
+    cancelledFoilsRows,
+    cancelledFoilsTotalNo: existingData?.cancelledFoilsTotalNo || '',
+    otherZoneRows,
+    enclosures,
+    amounts,
+    isCustom: Boolean(existingData)
+  };
+}
+
+async function syncDiaryEntriesToRemittance(db: any, staffId: number, monthYearStr: string) {
+  const { get: dbGet, all: dbAll, run: dbRun } = db;
+  const parts = String(monthYearStr || '').split('-');
+  const year = parseInt(parts[0], 10) || new Date().getFullYear();
+  const month = parseInt(parts[1], 10) || (new Date().getMonth() + 1);
+
+  const staffRow = await dbGet(
+    'SELECT id, name, designation, hq_station, pf_no, bill_unit, signature_data FROM staff WHERE id = ?',
+    [staffId]
+  );
+  if (!staffRow) return;
+
+  const diaryRows = (await dbAll(
+    `SELECT * FROM diary_entries WHERE staff_id = ? AND month_year = ? ORDER BY row_order ASC, id ASC`,
+    [staffId, monthYearStr]
+  )) || [];
+
+  const existing = await dbGet(
+    'SELECT data_json FROM general_summary_remittance WHERE staff_id = ? AND month_year = ?',
+    [staffId, monthYearStr]
+  );
+  let existingData: any = null;
+  if (existing && existing.data_json) {
+    try { existingData = JSON.parse(existing.data_json); } catch (_) {}
+  }
+
+  const updatedPayload = buildRemittancePayloadFromDiary(diaryRows, staffRow, monthYearStr, year, month, existingData);
+  const jsonStr = JSON.stringify(updatedPayload);
+
+  await dbRun(
+    `INSERT INTO general_summary_remittance (staff_id, month_year, data_json, updated_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+     ON CONFLICT(staff_id, month_year) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP`,
+    [staffId, monthYearStr, jsonStr]
+  );
+}
+
+async function syncRemittanceToDiaryEntries(db: any, staffId: number, monthYearStr: string, cashRows: any[]) {
+  const { get: dbGet, all: dbAll, run: dbRun } = db;
+  const parts = String(monthYearStr || '').split('-');
+  const year = parseInt(parts[0], 10) || new Date().getFullYear();
+  const month = parseInt(parts[1], 10) || (new Date().getMonth() + 1);
+
+  let diaryRows = (await dbAll(
+    `SELECT * FROM diary_entries WHERE staff_id = ? AND month_year = ? ORDER BY row_order ASC, id ASC`,
+    [staffId, monthYearStr]
+  )) || [];
+
+  if (diaryRows.length === 0) {
+    const generated = await generateStaffDiary(db, staffId, year, month, null, null);
+    if (generated && Array.isArray(generated.rows)) {
+      diaryRows = generated.rows.map((r: any, idx: number) => ({
+        staff_id: staffId,
+        month_year: monthYearStr,
+        date_str: r.date_str || '',
+        train_no: r.train_no || '',
+        dep_time: r.dep_time || '',
+        arr_time: r.arr_time || '',
+        from_station: r.from_station || '',
+        to_station: r.to_station || '',
+        eft_from: r.eft_from || '',
+        eft_to: r.eft_to || '',
+        total_issued: r.total_issued ?? null,
+        no_of_cases: r.no_of_cases ?? r.cases_count ?? null,
+        collected_rs: r.collected_rs ?? r.collected_amount ?? null,
+        gst_cases: r.gst_cases ?? null,
+        gst_amount: r.gst_amount ?? null,
+        total_amount: r.total_amount ?? null,
+        remit_station: '',
+        remit_mr_no: '',
+        remit_date: '',
+        remit_amount: null,
+        row_order: idx + 1
+      }));
+    }
+  }
+
+  // Clear existing remittance fields so edits/deletions in MR Statement overwrite cleanly
+  diaryRows = diaryRows.map((r: any) => ({
+    ...r,
+    remit_station: '',
+    remit_mr_no: '',
+    remit_date: '',
+    remit_amount: null
+  }));
+
+  const usedIndices = new Set<number>();
+  const activeCashRows = (Array.isArray(cashRows) ? cashRows : []).filter((mr: any) => {
+    const hasMr = String(mr?.mrNumber || '').trim() !== '';
+    const hasDate = String(mr?.date || '').trim() !== '';
+    const hasStn = String(mr?.rmtdStn || '').trim() !== '';
+    const hasAmt = String(mr?.totalAmount ?? '').trim() !== '';
+    return hasMr || hasDate || hasStn || hasAmt;
+  });
+
+  for (const mr of activeCashRows) {
+    const mrNumber = String(mr.mrNumber || '').trim();
+    const mrDate = String(mr.date || '').trim();
+    const mrNormDate = normalizeRemitShortDate(mrDate);
+    const mrStn = String(mr.rmtdStn || '').trim().toUpperCase();
+    const parsedAmt = mr.totalAmount !== null && mr.totalAmount !== undefined && String(mr.totalAmount).trim() !== ''
+      ? parseFloat(String(mr.totalAmount))
+      : null;
+    const mrAmt = parsedAmt !== null && !isNaN(parsedAmt) ? parsedAmt : null;
+
+    let targetIdx = -1;
+    // 1. Prefer matching date + station (or date on unused row)
+    if (mrNormDate) {
+      if (mrStn) {
+        targetIdx = diaryRows.findIndex((r: any, idx: number) =>
+          !usedIndices.has(idx) &&
+          normalizeRemitShortDate(r.date_str) === mrNormDate &&
+          (String(r.to_station || '').trim().toUpperCase() === mrStn || String(r.from_station || '').trim().toUpperCase() === mrStn)
+        );
+      }
+      if (targetIdx === -1) {
+        targetIdx = diaryRows.findIndex((r: any, idx: number) =>
+          !usedIndices.has(idx) && normalizeRemitShortDate(r.date_str) === mrNormDate
+        );
+      }
+    }
+
+    // 2. Fallback: find an unused blank padding row or insert a row for this MR entry
+    if (targetIdx === -1) {
+      targetIdx = diaryRows.findIndex((r: any, idx: number) =>
+        !usedIndices.has(idx) && !String(r.date_str || '').trim() && !String(r.train_no || '').trim()
+      );
+    }
+
+    if (targetIdx !== -1) {
+      usedIndices.add(targetIdx);
+      diaryRows[targetIdx].remit_station = mrStn;
+      diaryRows[targetIdx].remit_mr_no = mrNumber;
+      diaryRows[targetIdx].remit_date = mrDate || diaryRows[targetIdx].date_str || '';
+      diaryRows[targetIdx].remit_amount = mrAmt;
+    } else {
+      // Insert right after the last row of that date if one exists, otherwise append
+      let insertAfterIdx = -1;
+      if (mrNormDate) {
+        for (let idx = diaryRows.length - 1; idx >= 0; idx--) {
+          if (normalizeRemitShortDate(diaryRows[idx].date_str) === mrNormDate) {
+            insertAfterIdx = idx;
+            break;
+          }
+        }
+      }
+      const newRow = {
+        staff_id: staffId,
+        month_year: monthYearStr,
+        date_str: mrDate || '',
+        train_no: '',
+        dep_time: '',
+        arr_time: '',
+        from_station: '',
+        to_station: '',
+        eft_from: '',
+        eft_to: '',
+        total_issued: null,
+        no_of_cases: null,
+        collected_rs: null,
+        gst_cases: null,
+        gst_amount: null,
+        total_amount: null,
+        remit_station: mrStn,
+        remit_mr_no: mrNumber,
+        remit_date: mrDate || '',
+        remit_amount: mrAmt
+      };
+      if (insertAfterIdx !== -1) {
+        const nextIdx = insertAfterIdx + 1;
+        // Shift usedIndices >= nextIdx by +1
+        const shifted = new Set<number>();
+        usedIndices.forEach(u => shifted.add(u >= nextIdx ? u + 1 : u));
+        usedIndices.clear();
+        shifted.forEach(u => usedIndices.add(u));
+        diaryRows.splice(nextIdx, 0, newRow);
+        usedIndices.add(nextIdx);
+      } else {
+        diaryRows.push(newRow);
+        usedIndices.add(diaryRows.length - 1);
+      }
+    }
+  }
+
+  await dbRun('DELETE FROM diary_entries WHERE staff_id = ? AND month_year = ?', [staffId, monthYearStr]);
+  for (let i = 0; i < diaryRows.length; i++) {
+    const item = diaryRows[i];
+    await dbRun(
+      `INSERT INTO diary_entries (staff_id, month_year, date_str, train_no, dep_time, arr_time, from_station, to_station, eft_from, eft_to, total_issued, no_of_cases, collected_rs, gst_cases, gst_amount, total_amount, remit_station, remit_mr_no, remit_date, remit_amount, row_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        staffId,
+        monthYearStr,
+        item.date_str || '',
+        item.train_no || '',
+        item.dep_time || '',
+        item.arr_time || '',
+        item.from_station || '',
+        item.to_station || '',
+        item.eft_from || '',
+        item.eft_to || '',
+        item.total_issued ?? null,
+        item.no_of_cases ?? null,
+        item.collected_rs ?? null,
+        item.gst_cases ?? null,
+        item.gst_amount ?? null,
+        item.total_amount ?? null,
+        item.remit_station || '',
+        item.remit_mr_no || '',
+        item.remit_date || '',
+        item.remit_amount ?? null,
+        i + 1
+      ]
+    );
+  }
+}
+
 // GET /api/documents/remittance/:staffId?year=2026&month=11
 app.get('/api/documents/remittance/:staffId', authenticateToken, requireAdminOrSelfStaff('staffId'), async (req, res) => {
   try {
@@ -17040,105 +17426,16 @@ app.get('/api/documents/remittance/:staffId', authenticateToken, requireAdminOrS
       }
     }
 
-    // 3. Auto-generate defaults from Diary and Daily Duties for this staff & month
+    // 3. Auto-generate defaults from Diary for this staff & month
     const diaryRows = (await all(
-      `SELECT date_str, train_no, from_station, to_station, no_of_cases, collected_rs, remit_mr_no, remit_station, remit_date, remit_amount, row_order
+      `SELECT *
        FROM diary_entries
        WHERE staff_id = ? AND month_year = ?
-       ORDER BY row_order ASC`,
+       ORDER BY row_order ASC, id ASC`,
       [staffId, monthYearStr]
     )) || [];
 
-    const cashRemittanceRows = [];
-    const maxCashRows = Math.max(14, diaryRows.length);
-    for (let i = 0; i < maxCashRows; i++) {
-      const entry = diaryRows[i];
-      cashRemittanceRows.push({
-        slNo: i + 1,
-        mrNumber: entry?.remit_mr_no || '',
-        date: entry?.remit_date || entry?.date_str || '',
-        rmtdStn: entry?.remit_station || (entry?.to_station ? entry.to_station : (staffRow.hq_station || 'GNT')),
-        totalAmount: entry?.remit_amount ? String(entry.remit_amount) : (entry?.collected_rs ? String(entry.collected_rs) : '')
-      });
-    }
-
-    const eftFoilsRows = [
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' }
-    ];
-
-    const cancelledFoilsRows = [
-      { from: '', to: 'NIL', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' },
-      { from: '', to: '', total: '' }
-    ];
-
-    const otherZoneRows = [
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' },
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' },
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' },
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' },
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' },
-      { date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' }
-    ];
-
-    const enclosures = {
-      comT12: '',
-      noOfMrs: '',
-      comR19: '',
-      otherEnclosures: '--'
-    };
-
-    let initialEftCash = 0;
-    cashRemittanceRows.forEach(r => {
-      const val = parseFloat(r.totalAmount);
-      if (!isNaN(val)) initialEftCash += val;
-    });
-
-    const amounts = {
-      eftCash: initialEftCash > 0 ? String(initialEftCash) : '',
-      otherCash: '',
-      total: initialEftCash > 0 ? String(initialEftCash) : '0'
-    };
-
-    const monthNames = [
-      'JANUARY', 'FEBRUARY', 'MARCH', 'APRIL', 'MAY', 'JUNE',
-      'JULY', 'AUGUST', 'SEPTEMBER', 'OCTOBER', 'NOVEMBER', 'DECEMBER'
-    ];
-    const monthName = monthNames[month - 1] || '';
-
-    const payload = {
-      staffId,
-      year,
-      month,
-      monthName,
-      monthYear: monthYearStr,
-      headerTitleOf: staffRow.name,
-      employeeMeta: {
-        name: staffRow.name,
-        designation: staffRow.designation,
-        hqStation: staffRow.hq_station || 'GNT',
-        pfNo: staffRow.pf_no || '',
-        billUnit: staffRow.bill_unit || '',
-        designationSign: `${staffRow.designation || 'CTI'}/SL/${staffRow.hq_station || 'GNT'}`,
-        signatureData: staffRow.signature_data
-      },
-      cashRemittanceRows,
-      eftFoilsRows,
-      cancelledFoilsRows,
-      otherZoneRows,
-      enclosures,
-      amounts,
-      isCustom: false
-    };
-
+    const payload = buildRemittancePayloadFromDiary(diaryRows, staffRow, monthYearStr, year, month, null);
     res.json(payload);
   } catch (err: any) {
     console.error('Error fetching remittance document:', err);
@@ -17163,22 +17460,40 @@ app.post('/api/documents/remittance/:staffId', authenticateToken, requireAdminOr
          SET name = COALESCE(?, name),
              designation = COALESCE(?, designation),
              signature_data = COALESCE(?, signature_data),
-             signature_updated_at = CASE WHEN ? IS NOT NULL THEN NOW() ELSE signature_updated_at END
+             signature_updated_at = CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP ELSE signature_updated_at END
          WHERE id = ?`,
         [name, designation, signature_data, signature_data, staffId]
       );
     }
 
+    const staffRow = await get('SELECT name FROM staff WHERE id = ?', [staffId]);
+    const staffName = staffRow?.name || employee_meta?.name || `Staff #${staffId}`;
+
     const jsonStr = typeof data === 'string' ? data : JSON.stringify(data);
 
     await run(
       `INSERT INTO general_summary_remittance (staff_id, month_year, data_json, updated_at)
-       VALUES (?, ?, ?, NOW())
-       ON DUPLICATE KEY UPDATE data_json = VALUES(data_json), updated_at = NOW()`,
+       VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+       ON CONFLICT(staff_id, month_year) DO UPDATE SET data_json = excluded.data_json, updated_at = CURRENT_TIMESTAMP`,
       [staffId, month_year, jsonStr]
     );
 
-    res.json({ success: true, message: 'General Summary Cum Remittance document saved successfully.' });
+    // Reverse sync: push MR Statement Cash Remittance edits back into Diary (diary_entries)
+    const parsedData = typeof data === 'string' ? JSON.parse(data) : data;
+    await syncRemittanceToDiaryEntries({ get, all, run }, staffId, month_year, parsedData?.cashRemittanceRows || []);
+
+    const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
+    const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staffName || 'Employee');
+    const editorSuffix = isAdminUser ? 'edited by administrator' : `Edited by ${req.user?.name || staffName} (PF: ${req.user?.username || ''})`;
+
+    await logAudit(
+      actorRole,
+      'SAVE_MR_STATEMENT',
+      `Saved MR Statement (General Summary Cum Remittance) for ${staffName} (${month_year}) and synchronized to EFT Diary - ${editorSuffix}`,
+      'MR Statement'
+    );
+
+    res.json({ success: true, message: 'MR Statement saved and synchronized with EFT Diary successfully.' });
   } catch (err: any) {
     console.error('Error saving remittance document:', err);
     res.status(500).json({ error: err.message });

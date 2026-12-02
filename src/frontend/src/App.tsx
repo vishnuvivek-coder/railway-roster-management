@@ -2384,7 +2384,7 @@ export default function App() {
         setActiveTab('daily');
       }
       // Restrict docSubTab if on unauthorized doc tab
-      const allowedDocSubTabs = ['ta', 'nda', 'diary', 'earnings'];
+      const allowedDocSubTabs = ['ta', 'nda', 'diary', 'earnings', 'remittance'];
       if (activeTab === 'documents' && !allowedDocSubTabs.includes(docSubTab)) {
         setDocSubTab('ta');
       }
@@ -5510,6 +5510,13 @@ export default function App() {
                 title="Path: /documents/earnings"
               >
                 <span>💰</span> My Daily Earnings
+              </li>
+              <li 
+                className={`nav-item ${activeTab === 'documents' && docSubTab === 'remittance' ? 'active' : ''}`}
+                onClick={() => { setActiveTab('documents'); setDocSubTab('remittance'); setIsMobileMenuOpen(false); }}
+                title="Path: /documents/remittance"
+              >
+                <span>💵</span> My MR Statement
               </li>
               <li 
                 className={`nav-item ${activeTab === 'leaves' ? 'active' : ''}`}
@@ -17127,32 +17134,6 @@ export default function App() {
                 isAdmin={isAdmin}
                 categories={categories}
                 selectedCatId={selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
-
-            <div style={{ display: docSubTab === 'remittance' ? 'block' : 'none' }}>
-              <RemittanceDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
                 setSelectedCatId={setSelectedCatId}
                 selectedStaffId={docStaffId}
                 setSelectedStaffId={(id) => {

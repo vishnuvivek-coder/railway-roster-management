@@ -395,6 +395,7 @@ export default function DiaryDocument({
     window.addEventListener('railway_ta_updated', handleRosterUpdate);
     window.addEventListener('railway_lr_updated', handleRosterUpdate);
     window.addEventListener('railway_earnings_updated', handleRosterUpdate);
+    window.addEventListener('railway_remittance_updated', handleRosterUpdate);
     return () => {
       window.removeEventListener('railway_roster_data_updated', handleRosterUpdate);
       window.removeEventListener('railway_schedule_updated', handleRosterUpdate);
@@ -402,6 +403,7 @@ export default function DiaryDocument({
       window.removeEventListener('railway_ta_updated', handleRosterUpdate);
       window.removeEventListener('railway_lr_updated', handleRosterUpdate);
       window.removeEventListener('railway_earnings_updated', handleRosterUpdate);
+      window.removeEventListener('railway_remittance_updated', handleRosterUpdate);
     };
   }, [selectedStaffId, startDate, endDate]);
 
@@ -746,6 +748,7 @@ export default function DiaryDocument({
         const timeStr = new Date().toLocaleTimeString();
         setStatusMsg(`Changes saved automatically (${timeStr})`);
         window.dispatchEvent(new CustomEvent('railway_earnings_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_diary_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
         setTimeout(() => setStatusMsg(''), 4500);
       } else {

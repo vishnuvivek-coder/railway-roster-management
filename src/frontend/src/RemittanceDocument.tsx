@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import SearchableStaffSelect from './SearchableStaffSelect';
 import DigitalSignatureModal from './DigitalSignatureModal';
 import { getDefaultDigitalSignature } from './signatureUtils';
@@ -165,6 +165,8 @@ export default function RemittanceDocument({
   });
 
   const [showSignatureModal, setShowSignatureModal] = useState(false);
+  const autoSaveTimerRef = useRef<any>(null);
+  const isSavingRef = useRef(false);
 
   // Auto Calculations
   const calculatedCashTotal = useMemo(() => {
@@ -365,9 +367,29 @@ export default function RemittanceDocument({
     fetchDocument();
   }, [fetchDocument]);
 
+  // Real-time synchronization when Diary (E.F.T) or Earnings updates
+  useEffect(() => {
+    const handleSyncUpdate = (e: any) => {
+      if (e?.detail?.source === 'remittance_doc_save') return;
+      if (e?.detail?.staffId && String(e.detail.staffId) !== String(selectedStaffId)) return;
+      if (!isSavingRef.current) {
+        fetchDocument();
+      }
+    };
+    window.addEventListener('railway_diary_updated', handleSyncUpdate);
+    window.addEventListener('railway_earnings_updated', handleSyncUpdate);
+    window.addEventListener('railway_roster_data_updated', handleSyncUpdate);
+    return () => {
+      window.removeEventListener('railway_diary_updated', handleSyncUpdate);
+      window.removeEventListener('railway_earnings_updated', handleSyncUpdate);
+      window.removeEventListener('railway_roster_data_updated', handleSyncUpdate);
+    };
+  }, [fetchDocument, selectedStaffId]);
+
   // Save handler
-  const handleSave = async (showToast = true) => {
-    if (!selectedStaffId) return;
+  const handleSave = useCallback(async (showToast = true) => {
+    if (!selectedStaffId || isSavingRef.current) return;
+    isSavingRef.current = true;
     setSaving(true);
     try {
       const token = authToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token');
@@ -411,20 +433,35 @@ export default function RemittanceDocument({
 
       if (res.ok) {
         setHasUnsavedChanges(false);
+        window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'remittance_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'remittance_doc_save', staffId: selectedStaffId } }));
         if (showToast) {
-          setStatusMsg('✓ All changes saved permanently to database.');
+          setStatusMsg('✓ All changes saved and synced with Diary.');
           setTimeout(() => setStatusMsg(''), 4000);
         }
       } else {
-        setStatusMsg('❌ Failed to save document.');
+        if (showToast) setStatusMsg('❌ Failed to save document.');
       }
     } catch (e: any) {
       console.error('Error saving document:', e);
-      setStatusMsg('Network error saving document.');
+      if (showToast) setStatusMsg('Network error saving document.');
     } finally {
+      isSavingRef.current = false;
       setSaving(false);
     }
-  };
+  }, [selectedStaffId, authToken, year, month, headerTitleOf, headerMonthText, employeeMeta, cashRows, eftFoilsRows, cancelledFoilsRows, cancelledFoilsTotalNo, otherZoneRows, enclosures, amounts]);
+
+  // Debounced auto-save on any cell edit (1200ms) so Diary reflects edits seamlessly
+  useEffect(() => {
+    if (!hasUnsavedChanges) return;
+    if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    autoSaveTimerRef.current = setTimeout(() => {
+      handleSave(false);
+    }, 1200);
+    return () => {
+      if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+    };
+  }, [hasUnsavedChanges, handleSave]);
 
   // Ctrl+S shortcut
   useEffect(() => {
@@ -465,6 +502,24 @@ export default function RemittanceDocument({
     setCashRows(prev => {
       const copy = [...prev];
       copy[idx] = { ...copy[idx], [field]: val };
+      const activeMrs = copy.filter(r =>
+        String(r.mrNumber || '').trim() !== '' ||
+        String(r.totalAmount || '').trim() !== ''
+      );
+      const cashSum = copy.reduce((acc, r) => {
+        const n = parseFloat(r.totalAmount);
+        return acc + (isNaN(n) ? 0 : n);
+      }, 0);
+      setEnclosures(enc => ({ ...enc, noOfMrs: activeMrs.length > 0 ? String(activeMrs.length) : '' }));
+      setAmounts(amt => {
+        const other = parseFloat(amt.otherCash || '0') || 0;
+        const eftStr = cashSum > 0 ? String(cashSum) : '';
+        return {
+          ...amt,
+          eftCash: eftStr,
+          total: (cashSum + other) > 0 ? String(cashSum + other) : '0'
+        };
+      });
       return copy;
     });
     setHasUnsavedChanges(true);
