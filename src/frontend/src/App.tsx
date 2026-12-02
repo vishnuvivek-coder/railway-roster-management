@@ -5838,62 +5838,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Conductor Personal Duty Spotlight Banner */}
-        {!isAdmin && (
-          <div style={{
-            background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.12) 0%, rgba(108, 100, 153, 0.12) 100%)',
-            border: '1px solid rgba(212, 161, 92, 0.35)',
-            borderRadius: '16px',
-            padding: '18px 24px',
-            marginBottom: '24px',
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            flexWrap: 'wrap',
-            gap: '16px',
-            boxShadow: '0 8px 30px rgba(0,0,0,0.3)'
-          }}>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                <span style={{ fontSize: '1.1rem' }}>👤</span>
-                <span style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--primary)', fontWeight: 700 }}>
-                  Conductor Duty Portal
-                </span>
-                <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.16)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.45)', fontSize: '0.7rem' }}>
-                  Self-Service Edit Mode
-                </span>
-              </div>
-              <h2 style={{ fontSize: '1.3rem', fontWeight: 800, margin: '2px 0 6px 0', fontFamily: 'Fraunces, serif' }}>
-                Welcome, {currentUser.name}
-              </h2>
-              <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '0.85rem' }}>
-                Your real-time assigned schedule is loaded below. You can edit your worked trains/duties, claim TA, and submit leave or duty swap requests.
-              </p>
-            </div>
-            <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
-              <button 
-                type="button" 
-                className="btn btn-primary"
-                onClick={() => setActiveTab('leaves')}
-                style={{ padding: '8px 16px', fontSize: '0.82rem' }}
-              >
-                📝 Submit Leave / Swap
-              </button>
-              <button 
-                type="button" 
-                className="btn btn-secondary"
-                onClick={() => {
-                  setActiveTab('daily');
-                  if (currentUser.staff_id) setSelectedStaffId(currentUser.staff_id.toString());
-                }}
-                style={{ padding: '8px 16px', fontSize: '0.82rem' }}
-              >
-                📅 My Monthly Schedule
-              </button>
-            </div>
-          </div>
-        )}
-
         {/* Global Controls Filter Panel */}
         {!['documents', 'audit', 'user-management', 'muster', 'lr-list', 'ta-approvals'].includes(activeTab) && (
         <div className="filters-panel">
