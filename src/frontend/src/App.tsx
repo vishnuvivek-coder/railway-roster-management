@@ -1742,7 +1742,7 @@ export default function App() {
 
       setMovementTaFeedback({
         type: 'success',
-        message: data.message || `TA claimed and noted in TA Document! Total: ₹${data.totalAmount} across ${data.claimedCount} duty(s).`,
+        message: data.message || `TA claimed and noted in TA Document across ${data.claimedCount} duty(s).`,
         totalAmount: data.totalAmount,
         count: data.claimedCount
       });
@@ -6707,16 +6707,6 @@ export default function App() {
                               title="Open and view noted Travelling Allowance in official TA Document"
                             >
                               <span>📄 View in TA Document</span>
-                              <span style={{
-                                background: 'rgba(16, 185, 129, 0.2)',
-                                color: '#10b981',
-                                borderRadius: '4px',
-                                padding: '2px 8px',
-                                fontSize: '0.8rem',
-                                fontWeight: 800
-                              }}>
-                                ₹{movementTaStatus.totalAmount.toLocaleString('en-IN')}
-                              </span>
                             </button>
                           )}
                         </div>
