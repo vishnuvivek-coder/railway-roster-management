@@ -1526,8 +1526,8 @@ export default function App() {
     }
   });
   const [individualMusterModalOpen, setIndividualMusterModalOpen] = useState(false);
-  // View mode for Daily Summary Table: 'two_page' (Official 2-Page E.F.T Earnings Statement format) vs 'slot_view'
-  const [dailySummaryViewMode, setDailySummaryViewMode] = useState<'two_page' | 'slot_view'>('two_page');
+  // View mode for Daily Summary Table: 'slot_view' (Daily Duty Allocation Roster) vs 'two_page' (2-Page E.F.T Earnings Statement)
+  const [dailySummaryViewMode, setDailySummaryViewMode] = useState<'two_page' | 'slot_view'>('slot_view');
 
   // Date states - default to today's date dynamically
   const [selectedDate, setSelectedDate] = useState(getLocalDateString());
@@ -7436,35 +7436,11 @@ export default function App() {
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => setDailySummaryViewMode('two_page')}
-                  style={{
-                    padding: '8px 18px',
-                    borderRadius: '8px',
-                    fontWeight: 800,
-                    fontSize: '0.92rem',
-                    background: dailySummaryViewMode === 'two_page'
-                      ? 'linear-gradient(135deg, var(--primary), var(--primary-hover))'
-                      : 'transparent',
-                    color: dailySummaryViewMode === 'two_page' ? '#0D0D0F' : 'var(--color-text-secondary)',
-                    border: dailySummaryViewMode === 'two_page' ? '1px solid var(--primary)' : '1px solid var(--border-glass)',
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '8px',
-                    boxShadow: dailySummaryViewMode === 'two_page' ? '0 4px 14px rgba(212, 161, 92, 0.4)' : 'none'
-                  }}
-                >
-                  <span>📄</span> Official Two-Page Format (Page 1 & 2)
-                </button>
-
-                <button
-                  type="button"
-                  className="btn"
                   onClick={() => setDailySummaryViewMode('slot_view')}
                   style={{
                     padding: '8px 18px',
                     borderRadius: '8px',
-                    fontWeight: 700,
+                    fontWeight: 800,
                     fontSize: '0.92rem',
                     background: dailySummaryViewMode === 'slot_view'
                       ? 'linear-gradient(135deg, var(--primary), var(--primary-hover))'
@@ -7479,6 +7455,30 @@ export default function App() {
                   }}
                 >
                   <span>📋</span> Daily Duty Allocation Roster (Slot View)
+                </button>
+
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setDailySummaryViewMode('two_page')}
+                  style={{
+                    padding: '8px 18px',
+                    borderRadius: '8px',
+                    fontWeight: 700,
+                    fontSize: '0.92rem',
+                    background: dailySummaryViewMode === 'two_page'
+                      ? 'linear-gradient(135deg, var(--primary), var(--primary-hover))'
+                      : 'transparent',
+                    color: dailySummaryViewMode === 'two_page' ? '#0D0D0F' : 'var(--color-text-secondary)',
+                    border: dailySummaryViewMode === 'two_page' ? '1px solid var(--primary)' : '1px solid var(--border-glass)',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '8px',
+                    boxShadow: dailySummaryViewMode === 'two_page' ? '0 4px 14px rgba(212, 161, 92, 0.4)' : 'none'
+                  }}
+                >
+                  <span>📖</span> E.F.T Diary Statement (2-Page Format)
                 </button>
               </div>
 
