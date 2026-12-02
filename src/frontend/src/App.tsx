@@ -5852,15 +5852,15 @@ export default function App() {
                 <span style={{ fontSize: '0.75rem', textTransform: 'uppercase', letterSpacing: '1px', color: 'var(--primary)', fontWeight: 700 }}>
                   Conductor Duty Portal
                 </span>
-                <span className="badge" style={{ background: 'rgba(212, 161, 92, 0.15)', color: 'var(--primary)', border: '1px solid var(--primary)', fontSize: '0.7rem' }}>
-                  Read-Only Mode
+                <span className="badge" style={{ background: 'rgba(16, 185, 129, 0.16)', color: '#10b981', border: '1px solid rgba(16, 185, 129, 0.45)', fontSize: '0.7rem' }}>
+                  Self-Service Edit Mode
                 </span>
               </div>
               <h2 style={{ fontSize: '1.3rem', fontWeight: 800, margin: '2px 0 6px 0', fontFamily: 'Fraunces, serif' }}>
                 Welcome, {currentUser.name}
               </h2>
               <p style={{ margin: 0, color: 'var(--color-text-secondary)', fontSize: '0.85rem' }}>
-                Your real-time assigned schedule is loaded below. You can track upcoming link rotations, verify train timings, and submit duty swap requests.
+                Your real-time assigned schedule is loaded below. You can edit your worked trains/duties, claim TA, and submit leave or duty swap requests.
               </p>
             </div>
             <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap' }}>
