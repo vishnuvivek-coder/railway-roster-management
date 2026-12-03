@@ -7289,42 +7289,6 @@ export default function App() {
                                 </td>
                                 <td style={{ textAlign: 'center' }}>
                                   <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', justifyContent: 'center', flexWrap: 'wrap' }}>
-                                    {isWorkingTrain && (
-                                      <button
-                                        type="button"
-                                        onClick={() => { if (!rowClaimedInfo) handleClaimTa(staffRow.staffId, cell.date); }}
-                                        disabled={Boolean(rowClaimedInfo) || (claimingTa && claimingTaDate === cell.date)}
-                                        style={{
-                                          display: 'inline-flex',
-                                          alignItems: 'center',
-                                          gap: '4px',
-                                          padding: '3px 8px',
-                                          fontSize: '0.72rem',
-                                          fontWeight: 700,
-                                          borderRadius: '6px',
-                                          background: rowClaimedInfo ? 'rgba(16, 185, 129, 0.16)' : 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-                                          color: rowClaimedInfo ? '#10b981' : '#ffffff',
-                                          border: rowClaimedInfo ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid #10b981',
-                                          cursor: rowClaimedInfo ? 'default' : ((claimingTa && claimingTaDate === cell.date) ? 'not-allowed' : 'pointer'),
-                                          transition: 'all 0.15s ease'
-                                        }}
-                                        title={rowClaimedInfo ? 'TA already calculated and noted in TA Document.' : `Claim TA for ${cell.date} (${workedTrainName})`}
-                                      >
-                                        {claimingTa && claimingTaDate === cell.date ? (
-                                          <span>⏳ Claiming...</span>
-                                        ) : rowClaimedInfo ? (
-                                          <>
-                                            <span>✓</span>
-                                            <span>Claimed</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <span>💰</span>
-                                            <span>Claim TA</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    )}
                                     {(isAdmin || (isEmployee && (
                                       String(staffRow.staffId) === String(currentUser?.staff_id) ||
                                       (currentUser?.name && staffRow.staffName && currentUser.name.trim().toUpperCase() === staffRow.staffName.trim().toUpperCase())
