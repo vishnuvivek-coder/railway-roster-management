@@ -7543,12 +7543,24 @@ export default function App() {
                           parseInt(al.link_number, 10) === parseInt(lDef.linkNum, 10)
                         );
                         if (matched && matched.train_numbers && matched.train_numbers.trim() && matched.train_numbers.toUpperCase() !== 'REST') {
-                          if (parseInt(lDef.categoryId, 10) === 2 && parseInt(lDef.linkNum, 10) === 38) {
+                          const mCatId = parseInt(lDef.categoryId, 10);
+                          const mLinkNum = parseInt(lDef.linkNum, 10);
+                          const isLegacySlot9Pair = matched.train_numbers.replace(/\s+/g, '') === '12733,20630';
+                          if (mCatId === 2 && mLinkNum === 38) {
                             if (!dynamicSlotFirst) dynamicSlotFirst = '17281';
                             if (!dynamicSlotLast) dynamicSlotLast = '17282';
-                          } else if (parseInt(lDef.categoryId, 10) === 1 && parseInt(lDef.linkNum, 10) === 12) {
+                          } else if (mCatId === 1 && mLinkNum === 12) {
                             if (!dynamicSlotFirst) dynamicSlotFirst = '12604';
                             if (!dynamicSlotLast) dynamicSlotLast = '12603';
+                          } else if (isLegacySlot9Pair && mCatId === 1 && mLinkNum === 8) {
+                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
+                            if (!dynamicSlotLast) dynamicSlotLast = '12733';
+                          } else if (isLegacySlot9Pair && mCatId === 2 && mLinkNum === 22) {
+                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
+                            if (!dynamicSlotLast) dynamicSlotLast = '20630';
+                          } else if (isLegacySlot9Pair && mCatId === 2 && mLinkNum === 36) {
+                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
+                            if (!dynamicSlotLast) dynamicSlotLast = '12733';
                           } else {
                             const parts = matched.train_numbers.split(/[/,]+/).map(s => s.trim()).filter(Boolean);
                             if (parts.length === 2) {
@@ -7617,6 +7629,10 @@ export default function App() {
                           dynamicTrainNums = '12604, 12603';
                         } else if (cId === 3 && (lNum === 1 || lNum === 4)) {
                           dynamicTrainNums = '17261, 17262';
+                        } else if (dynamicTrainNums.replace(/\s+/g, '') === '12733,20630') {
+                          if (cId === 1 && lNum === 8) dynamicTrainNums = '20629, 12733';
+                          else if (cId === 2 && lNum === 22) dynamicTrainNums = '20629, 20630';
+                          else if (cId === 2 && lNum === 36) dynamicTrainNums = '20629, 12733';
                         }
 
                         const parts = dynamicTrainNums.split(/[/,]+/).map(s => s.trim()).filter(Boolean);
