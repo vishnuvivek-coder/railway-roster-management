@@ -9,8 +9,9 @@ LABEL fly_launch_runtime="Node.js"
 # Node.js app lives here
 WORKDIR /app
 
-# Set production environment
+# Set production environment & matching Fly internal_port
 ENV NODE_ENV="production"
+ENV PORT="3000"
 
 
 # Throw-away build stage to reduce size of final image
