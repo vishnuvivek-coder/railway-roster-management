@@ -220,17 +220,18 @@ async function initDbInternal() {
       sslConfig = { ca: process.env.MYSQL_SSL_CA, rejectUnauthorized: true };
     } else if (fs.existsSync(localCaPath) && host.includes('aiven')) {
       sslConfig = { ca: fs.readFileSync(localCaPath, 'utf8'), rejectUnauthorized: true };
-    } else if (isProduction) {
-      // No custom CA provided but we are in production: still enforce TLS
-      // using system CAs. This will fail for self-signed / private CAs like
-      // Aiven unless MYSQL_SSL_CA is also set.
-      sslConfig = { rejectUnauthorized: true };
+    } else if (isProduction && process.env.MYSQL_SSL_DISABLE !== 'true') {
+      // No custom CA provided but we are in production: enforce TLS unless explicitly disabled
+      // or rejectUnauthorized=false is opted in for managed TCP proxies.
+      sslConfig = {
+        rejectUnauthorized: process.env.MYSQL_SSL_REJECT_UNAUTHORIZED !== 'false'
+      };
     }
 
     try {
       console.log(`[DB Engine] Connecting to MySQL at ${host}:${port} as '${user}', database '${database}'...`);
       if (sslConfig) {
-        console.log(`[DB Engine] TLS: ${process.env.MYSQL_SSL_CA ? 'Custom CA (rejectUnauthorized: true)' : 'System CAs (rejectUnauthorized: true)'}`);
+        console.log(`[DB Engine] TLS: ${process.env.MYSQL_SSL_CA ? 'Custom CA cert' : `System CAs (rejectUnauthorized: ${sslConfig.rejectUnauthorized})`}`);
       }
 
       // Connect directly to the target database.
@@ -242,6 +243,7 @@ async function initDbInternal() {
         user,
         password,
         database,
+        connectTimeout: 10000,
         waitForConnections: true,
         connectionLimit: 20,
         queueLimit: 0,
@@ -318,10 +320,7 @@ async function initDbInternal() {
         );
       }
 
-      // Sync staff PF accounts (creates missing entries only, never overwrites)
-      console.log('[DB Engine] Syncing staff PF accounts...');
-      await syncStaffPfAccounts(run, all, get);
-      console.log('[DB Engine] Staff PF accounts synced.');
+      console.log('[DB Engine] Admin user verified (staff PF sync will run in background after server bind).');
 
       const staffCount = await get("SELECT COUNT(*) as count FROM staff");
       if (!staffCount || staffCount.count === 0) {
@@ -338,9 +337,9 @@ async function initDbInternal() {
       if (isProduction) {
         console.error(`\n❌ [FATAL] Cannot connect to MySQL in production: ${mysqlErr.message}`);
         console.error(`   Host: ${host}:${port} | DB: ${database}`);
-        console.error(`   Verify these Render environment variables are set correctly:`);
-        console.error(`     MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, MYSQL_SSL_CA`);
-        process.exit(1);
+        console.error(`   Verify these MySQL environment variables are set correctly:`);
+        console.error(`     DB_TYPE, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, MYSQL_SSL_CA`);
+        throw mysqlErr;
       }
       // Local dev only: warn and fall back to SQLite
       console.warn(`\n⚠️  [DATABASE WARNING] Could not connect to MySQL (${mysqlErr.message}).`);
@@ -1924,19 +1923,20 @@ async function initDbInternal() {
       { num: 21, trains: 'REST', from: '', to: '', coaches: '', rest: 1, set_name: 'Weekly Rest 3', set_type: 'Other / REST' }
     ];
 
-    for (const link of corLinkSync) {
-      await run(
-        `UPDATE links SET train_numbers = ?, from_station = ?, to_station = ?, coaches = ?, is_rest = ?, set_name = ?, set_type = ? 
-         WHERE category_id = 1 AND link_number = ?`,
-        [link.trains, link.from, link.to, link.coaches, link.rest, link.set_name, link.set_type, link.num]
-      );
+    // Initial Category 1 seed only when Category 1 links are empty so Train-Centric Roster edits persist across restarts
+    const corLinkCount = await get('SELECT COUNT(*) as count FROM links WHERE category_id = 1');
+    if (!corLinkCount || corLinkCount.count === 0) {
+      for (const link of corLinkSync) {
+        await run(
+          `UPDATE links SET train_numbers = ?, from_station = ?, to_station = ?, coaches = ?, is_rest = ?, set_name = ?, set_type = ? 
+           WHERE category_id = 1 AND link_number = ?`,
+          [link.trains, link.from, link.to, link.coaches, link.rest, link.set_name, link.set_type, link.num]
+        );
+      }
     }
   } catch (e) {
     console.error('Failed to sync staff seniority/pf details:', e.message);
   }
-
-  // Auto-sync staff accounts for PF login
-  await syncStaffPfAccounts(run, all, get);
 }
 
 async function initDb() {
@@ -2039,6 +2039,7 @@ module.exports = {
   getDbEngine: () => activeEngine,
   getPool: () => mysqlPool,
   initDb,
+  syncStaffPfAccounts: () => syncStaffPfAccounts(run, all, get),
   run,
   all,
   get,

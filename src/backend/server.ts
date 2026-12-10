@@ -75,7 +75,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
-const { initDb, run, all, get, withTransaction, getDbEngine } = require('./db');
+const { initDb, run, all, get, withTransaction, getDbEngine, syncStaffPfAccounts } = require('./db');
 const { generateDefaultStaffSignature } = require('./signatureUtils');
 
 const PIN_PEPPER = process.env.PIN_PEPPER || 'RAILWAY_ROSTER_SECURE_PEPPER_2026_!#%*';
@@ -157,22 +157,59 @@ app.get('/api/system/data-flow-map', (req, res) => {
   });
 });
 
+let dbReady = false;
+let dbInitError: string | null = null;
+
+app.get('/healthz', (_req, res) => {
+  if (dbInitError) {
+    return res.status(503).json({ status: 'error', dbReady: false, error: dbInitError, port: PORT });
+  }
+  return res.status(200).json({ status: 'ok', dbReady, port: PORT, engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown' });
+});
+
+app.get('/api/health', (_req, res) => {
+  if (dbInitError) {
+    return res.status(503).json({ status: 'error', dbReady: false, error: dbInitError, port: PORT });
+  }
+  return res.status(200).json({ status: 'ok', dbReady, port: PORT, engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown' });
+});
+
+// Gate API DB requests until initDb finishes so early port binding never hits uninitialized DB handles
+app.use('/api', (req, res, next) => {
+  if (req.path === '/health') return next();
+  if (dbReady) return next();
+  if (dbInitError) return res.status(503).json({ error: `Database unavailable: ${dbInitError}` });
+  return initDb()
+    .then(() => {
+      dbReady = true;
+      next();
+    })
+    .catch((err: any) => {
+      dbInitError = err?.message || 'Database initialization failed';
+      res.status(503).json({ error: `Database unavailable: ${dbInitError}` });
+    });
+});
+
+// Bind listening port immediately so cloud health checks (Fly.io / Render) never time out during cold start
+app.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n================================================================`);
+  console.log(`🚀 [SERVER ONLINE] Railway Roster backend listening on port ${PORT}`);
+  console.log(`   Host binding : 0.0.0.0 (all interfaces)`);
+  console.log(`   Environment  : ${process.env.NODE_ENV || 'development'}`);
+  console.log(`================================================================\n`);
+});
+
 // Initialize Database on startup
 initDb().then(async () => {
-  console.log('Database loaded and ready.');
-  try {
-    await syncNonDailyPairsMapFromDb();
-  } catch (_) {}
+  dbReady = true;
+  console.log(`Database loaded and ready (${typeof getDbEngine === 'function' ? getDbEngine().toUpperCase() : 'CONNECTED'}).`);
 
-  // Start HTTP server immediately once database initialization succeeds
-  // Bound to 0.0.0.0 and process.env.PORT so cloud hosting (Render) detects the open port immediately
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`\n================================================================`);
-    console.log(`🚀 [SERVER ONLINE] Railway Roster backend listening on port ${PORT}`);
-    console.log(`   Host binding : 0.0.0.0 (all interfaces)`);
-    console.log(`   Environment  : ${process.env.NODE_ENV || 'development'}`);
-    console.log(`   Database     : ${typeof getDbEngine === 'function' ? getDbEngine().toUpperCase() : 'CONNECTED'}`);
-    console.log(`================================================================\n`);
+  // Run heavier post-startup sync tasks without blocking open port
+  setImmediate(() => {
+    Promise.resolve()
+      .then(() => (typeof syncStaffPfAccounts === 'function' ? syncStaffPfAccounts() : undefined))
+      .then(() => syncNonDailyPairsMapFromDb())
+      .catch((err: any) => console.warn('[Post-Startup Sync] Warning:', err?.message || err));
   });
 
   // Start automated everyday SMS scheduler in background once DB and server are online
@@ -372,6 +409,7 @@ initDb().then(async () => {
     console.warn('[Post-startup Sync] Background sync warning:', bgErr?.message || bgErr);
   });
 }).catch(err => {
+  dbInitError = err?.message || 'Database initialization failed';
   console.error('Database initialization failed:', err);
   process.exit(1);
 });
@@ -795,6 +833,39 @@ async function invalidateSavedTaEntriesForLinkChange(categoryId: any = null, eff
     }
   } catch (err: any) {
     console.warn('Warning cleaning stale TA entries on link change:', err.message);
+  }
+}
+
+/**
+ * Clears per-link slot_customizations overrides whenever links are edited, reordered,
+ * deleted, or published in Train-Centric Roster / Link Builder so Daily Summary
+ * immediately reflects the updated Train-Centric Roster instead of stale overrides.
+ */
+async function clearStaleSlotCustomizationsForLinks(
+  pairs: Array<{ category_id?: any; link_number?: any; categoryId?: any; linkNum?: any }>
+) {
+  try {
+    const suffixes = new Set<string>();
+    for (const p of (pairs || [])) {
+      const cat = parseInt(String(p.category_id ?? p.categoryId ?? ''), 10);
+      const num = parseInt(String(p.link_number ?? p.linkNum ?? ''), 10);
+      if (!Number.isNaN(cat) && !Number.isNaN(num)) {
+        suffixes.add(`_link_${cat}_${num}`);
+      }
+    }
+    if (suffixes.size === 0) return;
+    const rows = await all('SELECT custom_key FROM slot_customizations');
+    for (const row of (rows || [])) {
+      const key = String(row.custom_key || '');
+      for (const suffix of suffixes) {
+        if (key.endsWith(suffix)) {
+          await run('DELETE FROM slot_customizations WHERE custom_key = ?', [key]);
+          break;
+        }
+      }
+    }
+  } catch (err: any) {
+    console.warn('Warning cleaning stale slot_customizations on link change:', err.message);
   }
 }
 
@@ -4790,6 +4861,8 @@ app.post('/api/link-sets/:id/publish', requireAdmin, async (req, res) => {
       }
     }
 
+    const publishedSetLinks = await all('SELECT category_id, link_number FROM links WHERE link_set_id = ?', [id]);
+    await clearStaleSlotCustomizationsForLinks(publishedSetLinks);
     await invalidateSavedTaEntriesForLinkChange(origSet.category_id, effDate);
     await logAudit('Admin', 'PUBLISH_LINK_SET', `Published Link Set #${id} "${origSet.name}" with effective date ${effDate}`, {
       action: 'PUBLISH_LINK_SET',
@@ -5002,10 +5075,19 @@ app.post('/api/links/reorder', requireAdmin, async (req, res) => {
   }
   try {
     const ids = reorders.map(r => r.id);
-    const prevRows = await all(`SELECT id, link_number FROM links WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
+    const prevRows = await all(`SELECT id, category_id, link_number, status FROM links WHERE id IN (${ids.map(() => '?').join(',')})`, ids);
     for (const item of reorders) {
       await run('UPDATE links SET link_number = ? WHERE id = ?', [item.link_number, item.id]);
     }
+    const publishedPairs: Array<{ category_id: any; link_number: any }> = [];
+    for (const r of (prevRows || [])) {
+      if (r.status !== 'draft') {
+        publishedPairs.push({ category_id: r.category_id, link_number: r.link_number });
+        const upd = reorders.find((x: any) => String(x.id) === String(r.id));
+        if (upd) publishedPairs.push({ category_id: r.category_id, link_number: upd.link_number });
+      }
+    }
+    await clearStaleSlotCustomizationsForLinks(publishedPairs);
     await invalidateSavedTaEntriesForLinkChange();
     await logAudit('Admin', 'REORDER_LINKS', `Reordered ${reorders.length} link numbers in train roster`, {
       action: 'REORDER_LINKS',
@@ -5080,6 +5162,7 @@ app.post('/api/links', requireAdmin, async (req, res) => {
     );
 
     if (!isDraft) {
+      await clearStaleSlotCustomizationsForLinks([{ category_id, link_number }]);
       await invalidateSavedTaEntriesForLinkChange(category_id, effective_from);
     } else {
       invalidateLinksCache();
@@ -5171,6 +5254,10 @@ app.put('/api/links/:id', requireAdmin, async (req, res) => {
       }
     );
     if (status !== 'draft') {
+      await clearStaleSlotCustomizationsForLinks([
+        { category_id, link_number },
+        { category_id: existing.category_id, link_number: existing.link_number }
+      ]);
       await invalidateSavedTaEntriesForLinkChange(category_id, effective_from);
     } else {
       invalidateLinksCache();
@@ -5288,6 +5375,14 @@ app.delete('/api/links/:id', requireAdmin, async (req, res) => {
     }
 
 
+    if (!isDraftLink) {
+      const affectedPairs = [{ category_id: catId, link_number: deletedLinkNum }];
+      for (const link of subsequentLinks) {
+        affectedPairs.push({ category_id: catId, link_number: link.link_number });
+        affectedPairs.push({ category_id: catId, link_number: link.link_number - 1 });
+      }
+      await clearStaleSlotCustomizationsForLinks(affectedPairs);
+    }
     await invalidateSavedTaEntriesForLinkChange();
     await logAudit(
       req.user?.username || 'Admin',
@@ -5421,6 +5516,7 @@ app.post('/api/slot-customizations', requireAdmin, async (req, res) => {
         [formattedTrain, category_id, link_num]
       );
     }
+    invalidateLinksCache();
 
     await logAudit(
       'Admin',

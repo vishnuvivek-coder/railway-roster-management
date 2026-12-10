@@ -2426,6 +2426,7 @@ export default function App() {
   useEffect(() => {
     if (activeTab === 'daily' || activeTab === 'daily-summary') {
       fetch(`${API_BASE}/links`).then(r => r.json()).then(setAllLinksList).catch(() => {});
+      fetchSlotCustomizations();
       fetchAllStaff();
       fetchDailyDuties();
       fetchNonDailyTrains('ALL');
@@ -2613,7 +2614,7 @@ export default function App() {
   };
 
   const fetchSlotCustomizations = () => {
-    fetch(`${API_BASE}/slot-customizations`)
+    return fetch(`${API_BASE}/slot-customizations`)
       .then(res => res.json())
       .then(data => {
         if (data && typeof data === 'object') {
@@ -2622,6 +2623,7 @@ export default function App() {
             localStorage.setItem('railway_slot_customizations', JSON.stringify(data));
           } catch (e) {}
         }
+        return data;
       })
       .catch(err => console.error('Error fetching slot customizations:', err));
   };
@@ -2656,7 +2658,7 @@ export default function App() {
       if (typeof fetchDailyDuties === 'function') fetchDailyDuties();
       if (typeof fetchRoster === 'function') fetchRoster();
       if (typeof fetchNonDailyTrains === 'function') fetchNonDailyTrains('ALL');
-      if (typeof fetchSlotCustomizations === 'function') fetchSlotCustomizations();
+      if (typeof fetchSlotCustomizations === 'function') await fetchSlotCustomizations();
       if (typeof fetchStaff === 'function') fetchStaff();
       if (typeof fetchAllStaff === 'function') fetchAllStaff();
       if (typeof fetchLeaveRequests === 'function') fetchLeaveRequests();
@@ -3163,8 +3165,32 @@ export default function App() {
   const [editLinkDetailsModal, setEditLinkDetailsModal] = useState(null);
   const [inlineEditState, setInlineEditState] = useState(null); // { linkId, field, value }
 
+  const pruneSlotCustomizationsForLinks = (pairs) => {
+    const suffixes = (pairs || [])
+      .map(p => {
+        const c = parseInt(p?.category_id ?? p?.categoryId, 10);
+        const n = parseInt(p?.link_number ?? p?.linkNum, 10);
+        return (!Number.isNaN(c) && !Number.isNaN(n)) ? `_link_${c}_${n}` : null;
+      })
+      .filter(Boolean);
+    if (suffixes.length === 0) return;
+    setSlotCustomizations(prev => {
+      const updated = { ...prev };
+      Object.keys(updated).forEach(k => {
+        if (suffixes.some(suf => k.endsWith(suf))) {
+          delete updated[k];
+        }
+      });
+      try {
+        localStorage.setItem('railway_slot_customizations', JSON.stringify(updated));
+      } catch (e) {}
+      return updated;
+    });
+  };
+
   const handleSaveLinkDetailsModal = async (updatedData) => {
     try {
+      const existingLink = (allLinksList || linksList || []).find(l => l.id === updatedData.id);
       // Check if this link belongs to a draft set
       const currentSet = linkSetsList.find(s => String(s.id) === String(updatedData.link_set_id || selectedLinkSetId));
       const isDraft = updatedData.status === 'draft' || currentSet?.status === 'draft';
@@ -3183,6 +3209,7 @@ export default function App() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to update link');
+      const savedLink = data.link ? { ...payload, ...data.link } : payload;
 
       // Sort helper to ensure strict ascending numerical order
       const sortAscending = (list) => [...list].sort((a, b) => {
@@ -3193,9 +3220,13 @@ export default function App() {
       });
 
       // Optimistically update and arrange in ascending order immediately in current view
-      setLinksList(prev => sortAscending(prev.map(l => l.id === updatedData.id ? { ...l, ...payload } : l)));
+      setLinksList(prev => sortAscending(prev.map(l => l.id === updatedData.id ? { ...l, ...savedLink } : l)));
       if (!isDraft) {
-        setAllLinksList(prev => sortAscending(prev.map(l => l.id === updatedData.id ? { ...l, ...payload } : l)));
+        setAllLinksList(prev => sortAscending(prev.map(l => l.id === updatedData.id ? { ...l, ...savedLink } : l)));
+        pruneSlotCustomizationsForLinks([
+          { category_id: savedLink.category_id, link_number: savedLink.link_number },
+          ...(existingLink ? [{ category_id: existingLink.category_id, link_number: existingLink.link_number }] : [])
+        ]);
       }
 
       setTaNdaToast(`✓ Link #${updatedData.link_number} ${isDraft ? '(Draft) ' : ''}saved & arranged in ascending order!`);
@@ -3259,7 +3290,7 @@ export default function App() {
     // Persist to Backend SQLite database
     try {
       const matchingSlotDef = ALL_MASTER_SLOTS.find(s => s.slotId === customData.slotId);
-      const linksToUpdate = (matchingSlotDef && matchingSlotDef.links)
+      const linksToUpdate = (isSlotOnly && matchingSlotDef && matchingSlotDef.links)
         ? matchingSlotDef.links.map(l => ({ category_id: l.categoryId, link_num: l.linkNum }))
         : (customData.categoryId && customData.linkNum ? [{ category_id: customData.categoryId, link_num: customData.linkNum }] : []);
 
@@ -4367,6 +4398,10 @@ export default function App() {
       fetchLinks(selectedCatId || catId, selectedLinkSetId);
       fetchLinkSets(selectedCatId || catId);
       if (!isSetDraft) {
+        pruneSlotCustomizationsForLinks([
+          { category_id: catId, link_number: linkForm.link_number },
+          ...(editingLink ? [{ category_id: editingLink.category_id, link_number: editingLink.link_number }] : [])
+        ]);
         await notifyAllModulesUpdated('link_save');
       }
       setDragNotice(`✓ Link ${isSetDraft ? '(Draft)' : ''} saved successfully!`);
@@ -4422,6 +4457,9 @@ export default function App() {
 
       // CRITICAL: Only touch live roster, TA/NDA, and allLinksList if NOT draft!
       if (!isSetDraft) {
+        if (target) {
+          pruneSlotCustomizationsForLinks([{ category_id: target.category_id, link_number: target.link_number }]);
+        }
         fetch(`${API_BASE}/train-ta-nda`)
           .then(r => r.json())
           .then(d => {
@@ -7549,22 +7587,13 @@ export default function App() {
                         if (matched && matched.train_numbers && matched.train_numbers.trim() && matched.train_numbers.toUpperCase() !== 'REST') {
                           const mCatId = parseInt(lDef.categoryId, 10);
                           const mLinkNum = parseInt(lDef.linkNum, 10);
-                          const isLegacySlot9Pair = matched.train_numbers.replace(/\s+/g, '') === '12733,20630';
-                          if (mCatId === 2 && mLinkNum === 38) {
+                          const mTrainNorm = matched.train_numbers.replace(/\s+/g, '');
+                          if (mCatId === 2 && mLinkNum === 38 && mTrainNorm === '12733,17281') {
                             if (!dynamicSlotFirst) dynamicSlotFirst = '17281';
                             if (!dynamicSlotLast) dynamicSlotLast = '17282';
-                          } else if (mCatId === 1 && mLinkNum === 12) {
+                          } else if (mCatId === 1 && mLinkNum === 12 && mTrainNorm === '20630/12604') {
                             if (!dynamicSlotFirst) dynamicSlotFirst = '12604';
                             if (!dynamicSlotLast) dynamicSlotLast = '12603';
-                          } else if (isLegacySlot9Pair && mCatId === 1 && mLinkNum === 8) {
-                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
-                            if (!dynamicSlotLast) dynamicSlotLast = '12733';
-                          } else if (isLegacySlot9Pair && mCatId === 2 && mLinkNum === 22) {
-                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
-                            if (!dynamicSlotLast) dynamicSlotLast = '20630';
-                          } else if (isLegacySlot9Pair && mCatId === 2 && mLinkNum === 36) {
-                            if (!dynamicSlotFirst) dynamicSlotFirst = '20629';
-                            if (!dynamicSlotLast) dynamicSlotLast = '12733';
                           } else {
                             const parts = matched.train_numbers.split(/[/,]+/).map(s => s.trim()).filter(Boolean);
                             if (parts.length === 2) {
@@ -7616,6 +7645,7 @@ export default function App() {
                         linkLastTrain = is18048Day(selectedDate) ? '18048' : '17226';
                       } else if (matchedLink && matchedLink.train_numbers && matchedLink.train_numbers.trim() && matchedLink.train_numbers.toUpperCase() !== 'REST') {
                         let dynamicTrainNums = matchedLink.train_numbers;
+                        const normTrainNums = dynamicTrainNums.replace(/\s+/g, '');
                         if (cId === 1 && lNum === 16 && selectedDate < '2026-11-01') {
                           const d = new Date(selectedDate + (selectedDate.includes('T') ? '' : 'T00:00:00'));
                           const dow = d.getDay();
@@ -7625,18 +7655,14 @@ export default function App() {
                         } else if (cId === 1 && lNum === 17 && selectedDate < '2026-11-01') {
                           const retT = is18048Day(selectedDate) ? '18048' : '17226';
                           dynamicTrainNums = `${retT}, 57201`;
-                        } else if (cId === 2 && lNum === 38) {
+                        } else if (cId === 2 && lNum === 38 && normTrainNums === '12733,17281') {
                           dynamicTrainNums = '17281, 17282';
-                        } else if (cId === 1 && lNum === 12) {
+                        } else if (cId === 1 && lNum === 12 && normTrainNums === '20630/12604') {
                           dynamicTrainNums = '12604, 12603';
-                        } else if (cId === 2 && lNum === 3) {
+                        } else if (cId === 2 && lNum === 3 && normTrainNums === '12604') {
                           dynamicTrainNums = '12604, 12603';
-                        } else if (cId === 3 && (lNum === 1 || lNum === 4)) {
+                        } else if (cId === 3 && (lNum === 1 || lNum === 4) && normTrainNums === '17261') {
                           dynamicTrainNums = '17261, 17262';
-                        } else if (dynamicTrainNums.replace(/\s+/g, '') === '12733,20630') {
-                          if (cId === 1 && lNum === 8) dynamicTrainNums = '20629, 12733';
-                          else if (cId === 2 && lNum === 22) dynamicTrainNums = '20629, 20630';
-                          else if (cId === 2 && lNum === 36) dynamicTrainNums = '20629, 12733';
                         }
 
                         const parts = dynamicTrainNums.split(/[/,]+/).map(s => s.trim()).filter(Boolean);
@@ -7652,19 +7678,24 @@ export default function App() {
                       if (matchedLink && matchedLink.coaches && matchedLink.coaches.trim()) {
                         linkCoach = matchedLink.coaches.trim();
                       }
-                      if (cId === 2 && lNum === 38) {
+                      const normLinkTrainsForCoach = matchedLink?.train_numbers ? matchedLink.train_numbers.replace(/\s+/g, '') : '';
+                      if (cId === 2 && lNum === 38 && normLinkTrainsForCoach === '12733,17281' && (!linkCoach || linkCoach === 'SL, D1-D2')) {
                         linkCoach = 'D1-D2';
-                      } else if (cId === 1 && lNum === 12) {
+                      } else if (cId === 1 && lNum === 12 && normLinkTrainsForCoach === '20630/12604' && !linkCoach) {
                         linkCoach = 'AC';
-                      } else if (cId === 2 && lNum === 3) {
+                      } else if (cId === 2 && lNum === 3 && normLinkTrainsForCoach === '12604' && !linkCoach) {
                         linkCoach = 'S1-S5';
-                      } else if (cId === 3 && (lNum === 1 || lNum === 4)) {
+                      } else if (cId === 3 && (lNum === 1 || lNum === 4) && normLinkTrainsForCoach === '17261' && !linkCoach) {
                         linkCoach = 'SL';
                       }
 
                       // Active Train Roster takes top priority for all train information
+                      const templateFirstTrain = lDef.firstTrain || slot.firstTrain;
+                      const templateReturnFallback = (!linkFirstTrain || !templateFirstTrain || linkFirstTrain === templateFirstTrain)
+                        ? (lDef.lastTrain || slot.lastTrain || effectiveSlotLastTrain)
+                        : '-';
                       const baselineFirstTrain = isDynamicAmaravatiSlot ? linkFirstTrain : (linkFirstTrain || lDef.firstTrain || slot.firstTrain || effectiveSlotFirstTrain);
-                      const baselineLastTrain = isDynamicAmaravatiSlot ? linkLastTrain : (linkLastTrain || lDef.lastTrain || slot.lastTrain || effectiveSlotLastTrain);
+                      const baselineLastTrain = isDynamicAmaravatiSlot ? linkLastTrain : (linkLastTrain || templateReturnFallback);
                       const baselineFirstCoach = linkCoach || lDef.firstCoach || slot.firstCoach || '-';
                       const baselineLastCoach = linkCoach || lDef.lastCoach || slot.lastCoach || '-';
 
