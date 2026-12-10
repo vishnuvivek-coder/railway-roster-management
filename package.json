@@ -5,8 +5,7 @@
     "main": "src/backend/server.js",
     "scripts": {
         "start": "node src/backend/server.js",
-        "build": "npm --prefix src/frontend install && npm --prefix src/frontend run build",
-        "postinstall": "npm --prefix src/frontend install && npm --prefix src/frontend run build",
+        "build": "npm --prefix src/frontend install --include=dev && npm --prefix src/frontend run build",
         "dev:backend": "tsx src/backend/server.ts",
         "dev:frontend": "npm run dev --prefix src/frontend",
         "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",

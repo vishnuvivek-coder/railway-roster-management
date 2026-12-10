@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+node_modules
+src/frontend/node_modules
+backups
+scratch
+.system_generated
+*.log
+*.pdf
+*.db-shm
+*.db-wal
+src/backend/database_dump.sql
+src/backend/aiven-ca.pem

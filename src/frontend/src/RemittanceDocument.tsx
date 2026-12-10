@@ -167,6 +167,40 @@ export default function RemittanceDocument({
   const [showSignatureModal, setShowSignatureModal] = useState(false);
   const autoSaveTimerRef = useRef<any>(null);
   const isSavingRef = useRef(false);
+  const fetchSeqRef = useRef(0);
+  const docAbortRef = useRef<AbortController | null>(null);
+  const loadedDocKeyRef = useRef<string>('');
+  const setSelectedStaffIdRef = useRef(setSelectedStaffId);
+  const loggedInUser = useMemo(() => {
+    try {
+      const raw = localStorage.getItem('railway_user');
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  }, []);
+  useEffect(() => {
+    setSelectedStaffIdRef.current = setSelectedStaffId;
+  }, [setSelectedStaffId]);
+
+  // In Employee Portal mode, always lock strictly to lockedStaffId (currentUser.staff_id)
+  const effectiveStaffId = useMemo(() => {
+    if (isEmployee && lockedStaffId) return String(lockedStaffId);
+    return selectedStaffId ? String(selectedStaffId) : '';
+  }, [isEmployee, lockedStaffId, selectedStaffId]);
+
+  useEffect(() => {
+    if (isEmployee && lockedStaffId && String(selectedStaffId || '') !== String(lockedStaffId)) {
+      setSelectedStaffIdRef.current?.(String(lockedStaffId));
+    }
+  }, [isEmployee, lockedStaffId, selectedStaffId]);
+
+  // Sorted non-vacant staff list for selector
+  const sortedStaffList = useMemo(() => {
+    return (staffList || [])
+      .filter((s: any) => s?.name && !String(s.name).toUpperCase().includes('VACANT'))
+      .sort((a: any, b: any) => String(a.name || '').trim().localeCompare(String(b.name || '').trim()));
+  }, [staffList]);
 
   // Auto Calculations
   const calculatedCashTotal = useMemo(() => {
@@ -221,157 +255,209 @@ export default function RemittanceDocument({
     return hasAny ? sum : 0;
   }, [otherZoneRows]);
 
-  // Load Staff List
+  // Load Staff List (no dependency on setSelectedStaffId or selectedStaffId to avoid redundant reloads)
   useEffect(() => {
+    let cancelled = false;
+    const controller = new AbortController();
     async function loadStaff() {
       try {
         const token = authToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token');
         const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
-        const url = `${API_BASE}/staff${selectedCatId && selectedCatId !== 'all' ? `?category_id=${selectedCatId}` : ''}`;
-        const res = await fetch(url, { credentials: 'include', headers });
-        if (res.ok) {
-          const data = await res.json();
-          const list = Array.isArray(data) ? data : (data.staff || []);
-          setStaffList(list);
+        const catFilter = selectedCatId && selectedCatId !== 'all' && selectedCatId !== 'ALL' ? `?category_id=${selectedCatId}` : '';
+        const res = await fetch(`${API_BASE}/staff${catFilter}`, { credentials: 'include', headers, signal: controller.signal });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        let list = Array.isArray(data) ? data : (data.staff || []);
 
-          if (!selectedStaffId && list.length > 0) {
-            const firstId = list[0].id.toString();
-            if (setSelectedStaffId) setSelectedStaffId(firstId);
+        // In Employee Portal, ensure locked employee is always present even if category wasn't matched yet
+        if (isEmployee && lockedStaffId && !list.some((s: any) => String(s.id) === String(lockedStaffId))) {
+          const allRes = await fetch(`${API_BASE}/staff`, { credentials: 'include', headers, signal: controller.signal });
+          if (allRes.ok && !cancelled) {
+            const allData = await allRes.json();
+            if (Array.isArray(allData) && allData.length > 0) {
+              list = allData;
+            }
           }
         }
-      } catch (e) {
+        if (cancelled) return;
+        setStaffList(list);
+
+        if (!isEmployee) {
+          const nonVacant = list.filter((s: any) => s?.name && !String(s.name).toUpperCase().includes('VACANT'));
+          const activeList = (nonVacant.length > 0 ? nonVacant : list)
+            .slice()
+            .sort((a: any, b: any) => String(a?.name || '').trim().localeCompare(String(b?.name || '').trim()));
+          const hasMatch = selectedStaffId && list.some((s: any) => String(s.id) === String(selectedStaffId));
+          if (!hasMatch && activeList.length > 0) {
+            setSelectedStaffIdRef.current?.(String(activeList[0].id));
+          }
+        }
+      } catch (e: any) {
+        if (controller.signal.aborted || e?.name === 'AbortError') return;
         console.error('Failed to load staff list:', e);
       }
     }
     loadStaff();
-  }, [authToken, selectedCatId, selectedStaffId, setSelectedStaffId]);
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [authToken, selectedCatId, isEmployee, lockedStaffId]);
 
   const selectedStaffObj = useMemo(() => {
-    if (!staffList || !selectedStaffId) return null;
-    return staffList.find((s: any) => String(s.id) === String(selectedStaffId)) || null;
-  }, [staffList, selectedStaffId]);
+    if (!staffList || !effectiveStaffId) return null;
+    return staffList.find((s: any) => String(s.id) === String(effectiveStaffId)) || null;
+  }, [staffList, effectiveStaffId]);
 
-  // Immediately display the individual employee's name, designation, and signature when selected
+  // Fill fallback employee metadata if staff list resolves before document load completes (never clobber loaded custom data)
   useEffect(() => {
-    if (selectedStaffObj) {
-      const staffName = selectedStaffObj.name || '';
-      const staffDesig = selectedStaffObj.designation || 'CTI';
-      const staffHq = selectedStaffObj.hq_station || 'GNT';
-      const staffPf = selectedStaffObj.pf_no || '';
-      const staffDesigSign = `${staffDesig}/SL/${staffHq}`;
-      const staffSig = selectedStaffObj.signature_data || getDefaultDigitalSignature(staffName, staffDesigSign, staffPf);
+    const activeKey = `${effectiveStaffId}_${year}_${month}`;
+    if (!selectedStaffObj || loadedDocKeyRef.current === activeKey) return;
+    const staffName = selectedStaffObj.name || '';
+    const staffDesig = selectedStaffObj.designation || 'CTI';
+    const staffHq = selectedStaffObj.hq_station || 'GNT';
+    const staffPf = selectedStaffObj.pf_no || '';
+    const staffDesigSign = `${staffDesig}/SL/${staffHq}`;
+    const staffSig = selectedStaffObj.signature_data || getDefaultDigitalSignature(staffName, staffDesigSign, staffPf);
 
-      setHeaderTitleOf(staffName);
-      setEmployeeMeta({
-        name: staffName,
-        designation: staffDesig,
-        hqStation: staffHq,
-        pfNo: staffPf,
-        billUnit: selectedStaffObj.bill_unit || '',
-        designationSign: staffDesigSign,
-        signatureData: staffSig
-      });
-    }
-  }, [selectedStaffObj]);
+    setHeaderTitleOf(prev => prev || staffName);
+    setEmployeeMeta(prev => ({
+      name: prev.name || staffName,
+      designation: prev.designation || staffDesig,
+      hqStation: prev.hqStation || staffHq,
+      pfNo: prev.pfNo || staffPf,
+      billUnit: prev.billUnit || selectedStaffObj.bill_unit || '',
+      designationSign: prev.designationSign || staffDesigSign,
+      signatureData: prev.signatureData || staffSig
+    }));
+  }, [selectedStaffObj, effectiveStaffId, year, month]);
 
   // Fetch document data
   const fetchDocument = useCallback(async () => {
-    if (!selectedStaffId) return;
+    if (!effectiveStaffId) return;
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (docAbortRef.current) {
+      docAbortRef.current.abort();
+    }
+    const controller = new AbortController();
+    docAbortRef.current = controller;
+    const reqSeq = ++fetchSeqRef.current;
+    const targetKey = `${effectiveStaffId}_${year}_${month}`;
+    setHasUnsavedChanges(false);
     setLoading(true);
     setStatusMsg('');
     try {
       const token = authToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(
-        `${API_BASE}/documents/remittance/${selectedStaffId}?year=${year}&month=${month}`,
-        { credentials: 'include', headers }
+        `${API_BASE}/documents/remittance/${effectiveStaffId}?year=${year}&month=${month}`,
+        { credentials: 'include', headers, signal: controller.signal }
       );
 
-      if (res.ok) {
-        const data = await res.json();
-        
-        const currentStaff = selectedStaffObj || staffList.find((s: any) => String(s.id) === String(selectedStaffId));
-        const empName = (data.employeeMeta?.name && data.isCustom && data.employeeMeta.name !== 'K V RAMANA RAO')
-          ? data.employeeMeta.name
-          : (currentStaff?.name || data.employeeMeta?.name || '');
-        const empDesig = data.employeeMeta?.designation || currentStaff?.designation || 'CTI';
-        const empHq = data.employeeMeta?.hqStation || currentStaff?.hq_station || 'GNT';
-        const empPf = data.employeeMeta?.pfNo || currentStaff?.pf_no || '';
-        const empDesigSign = data.employeeMeta?.designationSign || `${empDesig}/SL/${empHq}`;
-        const empSig = data.employeeMeta?.signatureData || currentStaff?.signature_data || getDefaultDigitalSignature(empName, empDesigSign, empPf);
+      if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
 
-        setHeaderTitleOf((data.headerTitleOf && data.isCustom && data.headerTitleOf !== 'K V RAMANA RAO') ? data.headerTitleOf : empName);
-        setHeaderMonthText(data.headerMonthText || data.monthName || '');
-
-        setEmployeeMeta({
-          name: empName,
-          designation: empDesig,
-          hqStation: empHq,
-          pfNo: empPf,
-          billUnit: data.employeeMeta?.billUnit || currentStaff?.bill_unit || '',
-          designationSign: empDesigSign,
-          signatureData: empSig
-        });
-
-        if (Array.isArray(data.cashRemittanceRows) && data.cashRemittanceRows.length > 0) {
-          // Ensure at least 26 rows to match exact format
-          const loaded = [...data.cashRemittanceRows];
-          while (loaded.length < 26) {
-            loaded.push({ slNo: '', mrNumber: '', date: '', rmtdStn: '', totalAmount: '' });
-          }
-          setCashRows(loaded);
-        } else {
-          setCashRows(createInitialCashRows());
-        }
-
-        if (Array.isArray(data.eftFoilsRows) && data.eftFoilsRows.length > 0) {
-          setEftFoilsRows(data.eftFoilsRows);
-        } else {
-          setEftFoilsRows(createInitialFoilRows(false));
-        }
-
-        if (Array.isArray(data.cancelledFoilsRows) && data.cancelledFoilsRows.length > 0) {
-          setCancelledFoilsRows(data.cancelledFoilsRows);
-        } else {
-          setCancelledFoilsRows(createInitialFoilRows(true));
-        }
-
-        if (data.cancelledFoilsTotalNo !== undefined) {
-          setCancelledFoilsTotalNo(data.cancelledFoilsTotalNo);
-        }
-
-        if (Array.isArray(data.otherZoneRows) && data.otherZoneRows.length > 0) {
-          const ozLoaded = [...data.otherZoneRows];
-          while (ozLoaded.length < 11) {
-            ozLoaded.push({ date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' });
-          }
-          setOtherZoneRows(ozLoaded);
-        } else {
-          setOtherZoneRows(createInitialOtherZoneRows());
-        }
-
-        if (data.enclosures) setEnclosures(data.enclosures);
-        if (data.amounts) setAmounts(data.amounts);
-
-        setHasUnsavedChanges(false);
+      if (!res.ok) {
+        let errText = `Failed to load MR Statement (HTTP ${res.status}).`;
+        try {
+          const errJson = await res.json();
+          if (errJson?.error) errText = errJson.error;
+        } catch (_) {}
+        setStatusMsg(`❌ ${errText}`);
+        return;
       }
-    } catch (err) {
-      console.error('Error fetching remittance document:', err);
-      setStatusMsg('Network error loading document.');
+
+      const data = await res.json();
+      if (reqSeq !== fetchSeqRef.current) return;
+
+      loadedDocKeyRef.current = targetKey;
+      const currentStaff = staffList.find((s: any) => String(s.id) === String(effectiveStaffId));
+      const empName = (data.employeeMeta?.name && data.isCustom)
+        ? data.employeeMeta.name
+        : (currentStaff?.name || data.employeeMeta?.name || '');
+      const empDesig = data.employeeMeta?.designation || currentStaff?.designation || 'CTI';
+      const empHq = data.employeeMeta?.hqStation || currentStaff?.hq_station || 'GNT';
+      const empPf = data.employeeMeta?.pfNo || currentStaff?.pf_no || '';
+      const empDesigSign = data.employeeMeta?.designationSign || `${empDesig}/SL/${empHq}`;
+      const empSig = data.employeeMeta?.signatureData || currentStaff?.signature_data || getDefaultDigitalSignature(empName, empDesigSign, empPf);
+
+      setHeaderTitleOf(data.headerTitleOf || empName);
+      setHeaderMonthText(data.headerMonthText || data.monthName || '');
+
+      setEmployeeMeta({
+        name: empName,
+        designation: empDesig,
+        hqStation: empHq,
+        pfNo: empPf,
+        billUnit: data.employeeMeta?.billUnit || currentStaff?.bill_unit || '',
+        designationSign: empDesigSign,
+        signatureData: empSig
+      });
+
+      if (Array.isArray(data.cashRemittanceRows) && data.cashRemittanceRows.length > 0) {
+        const loaded = [...data.cashRemittanceRows];
+        while (loaded.length < 26) {
+          loaded.push({ slNo: '', mrNumber: '', date: '', rmtdStn: '', totalAmount: '' });
+        }
+        setCashRows(loaded);
+      } else {
+        setCashRows(createInitialCashRows());
+      }
+
+      if (Array.isArray(data.eftFoilsRows) && data.eftFoilsRows.length > 0) {
+        setEftFoilsRows(data.eftFoilsRows);
+      } else {
+        setEftFoilsRows(createInitialFoilRows(false));
+      }
+
+      if (Array.isArray(data.cancelledFoilsRows) && data.cancelledFoilsRows.length > 0) {
+        setCancelledFoilsRows(data.cancelledFoilsRows);
+      } else {
+        setCancelledFoilsRows(createInitialFoilRows(true));
+      }
+
+      setCancelledFoilsTotalNo(data.cancelledFoilsTotalNo !== undefined ? String(data.cancelledFoilsTotalNo) : '');
+
+      if (Array.isArray(data.otherZoneRows) && data.otherZoneRows.length > 0) {
+        const ozLoaded = [...data.otherZoneRows];
+        while (ozLoaded.length < 11) {
+          ozLoaded.push({ date: '', trNo: '', from: '', to: '', noOfEfts: '', amount: '', mrNoRStn: '' });
+        }
+        setOtherZoneRows(ozLoaded);
+      } else {
+        setOtherZoneRows(createInitialOtherZoneRows());
+      }
+
+      setEnclosures(data.enclosures || { comT12: '', noOfMrs: '', comR19: '', otherEnclosures: '--' });
+      setAmounts(data.amounts || { eftCash: '', otherCash: '', total: '0' });
+      setHasUnsavedChanges(false);
+    } catch (err: any) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return;
+      if (reqSeq === fetchSeqRef.current) {
+        console.error('Error fetching remittance document:', err);
+        setStatusMsg('❌ Network error loading MR Statement.');
+      }
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && reqSeq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [selectedStaffId, year, month, authToken]);
+  }, [effectiveStaffId, year, month, authToken]);
 
   useEffect(() => {
     fetchDocument();
+    return () => {
+      docAbortRef.current?.abort();
+    };
   }, [fetchDocument]);
 
   // Real-time synchronization when Diary (E.F.T) or Earnings updates
   useEffect(() => {
     const handleSyncUpdate = (e: any) => {
       if (e?.detail?.source === 'remittance_doc_save') return;
-      if (e?.detail?.staffId && String(e.detail.staffId) !== String(selectedStaffId)) return;
+      if (e?.detail?.staffId && effectiveStaffId && String(e.detail.staffId) !== String(effectiveStaffId)) return;
       if (!isSavingRef.current) {
         fetchDocument();
       }
@@ -384,11 +470,11 @@ export default function RemittanceDocument({
       window.removeEventListener('railway_earnings_updated', handleSyncUpdate);
       window.removeEventListener('railway_roster_data_updated', handleSyncUpdate);
     };
-  }, [fetchDocument, selectedStaffId]);
+  }, [fetchDocument, effectiveStaffId]);
 
   // Save handler
   const handleSave = useCallback(async (showToast = true) => {
-    if (!selectedStaffId || isSavingRef.current) return;
+    if (!effectiveStaffId || isSavingRef.current) return;
     isSavingRef.current = true;
     setSaving(true);
     try {
@@ -407,7 +493,7 @@ export default function RemittanceDocument({
           signature_data: employeeMeta.signatureData
         },
         data: {
-          staffId: selectedStaffId,
+          staffId: effectiveStaffId,
           year,
           month,
           headerTitleOf,
@@ -424,7 +510,7 @@ export default function RemittanceDocument({
         }
       };
 
-      const res = await fetch(`${API_BASE}/documents/remittance/${selectedStaffId}`, {
+      const res = await fetch(`${API_BASE}/documents/remittance/${effectiveStaffId}`, {
         method: 'POST',
         credentials: 'include',
         headers,
@@ -433,8 +519,8 @@ export default function RemittanceDocument({
 
       if (res.ok) {
         setHasUnsavedChanges(false);
-        window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'remittance_doc_save', staffId: selectedStaffId } }));
-        window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'remittance_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
         if (showToast) {
           setStatusMsg('✓ All changes saved and synced with Diary.');
           setTimeout(() => setStatusMsg(''), 4000);
@@ -449,7 +535,7 @@ export default function RemittanceDocument({
       isSavingRef.current = false;
       setSaving(false);
     }
-  }, [selectedStaffId, authToken, year, month, headerTitleOf, headerMonthText, employeeMeta, cashRows, eftFoilsRows, cancelledFoilsRows, cancelledFoilsTotalNo, otherZoneRows, enclosures, amounts]);
+  }, [effectiveStaffId, authToken, year, month, headerTitleOf, headerMonthText, employeeMeta, cashRows, eftFoilsRows, cancelledFoilsRows, cancelledFoilsTotalNo, otherZoneRows, enclosures, amounts]);
 
   // Debounced auto-save on any cell edit (1200ms) so Diary reflects edits seamlessly
   useEffect(() => {
@@ -477,6 +563,7 @@ export default function RemittanceDocument({
 
   // Reset handler
   const handleReset = async () => {
+    if (!effectiveStaffId) return;
     if (!window.confirm('Reset this document to blank master format? Any unsaved edits will be discarded.')) {
       return;
     }
@@ -484,7 +571,7 @@ export default function RemittanceDocument({
       const token = authToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token');
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(
-        `${API_BASE}/documents/remittance/${selectedStaffId}?year=${year}&month=${month}`,
+        `${API_BASE}/documents/remittance/${effectiveStaffId}?year=${year}&month=${month}`,
         { method: 'DELETE', credentials: 'include', headers }
       );
       if (res.ok) {
@@ -499,46 +586,53 @@ export default function RemittanceDocument({
 
   // Row update handlers
   const updateCashRow = (idx: number, field: keyof CashRemittanceRow, val: string) => {
-    setCashRows(prev => {
-      const copy = [...prev];
-      copy[idx] = { ...copy[idx], [field]: val };
-      const activeMrs = copy.filter(r =>
-        String(r.mrNumber || '').trim() !== '' ||
-        String(r.totalAmount || '').trim() !== ''
-      );
-      const cashSum = copy.reduce((acc, r) => {
-        const n = parseFloat(r.totalAmount);
-        return acc + (isNaN(n) ? 0 : n);
-      }, 0);
-      setEnclosures(enc => ({ ...enc, noOfMrs: activeMrs.length > 0 ? String(activeMrs.length) : '' }));
-      setAmounts(amt => {
-        const other = parseFloat(amt.otherCash || '0') || 0;
-        const eftStr = cashSum > 0 ? String(cashSum) : '';
-        return {
-          ...amt,
-          eftCash: eftStr,
-          total: (cashSum + other) > 0 ? String(cashSum + other) : '0'
-        };
-      });
-      return copy;
+    const nextRows = [...cashRows];
+    nextRows[idx] = { ...nextRows[idx], [field]: val };
+    const activeMrs = nextRows.filter(r =>
+      String(r.mrNumber || '').trim() !== '' ||
+      String(r.totalAmount || '').trim() !== ''
+    );
+    const cashSum = nextRows.reduce((acc, r) => {
+      const n = parseFloat(r.totalAmount);
+      return acc + (isNaN(n) ? 0 : n);
+    }, 0);
+    setCashRows(nextRows);
+    setEnclosures(enc => ({ ...enc, noOfMrs: activeMrs.length > 0 ? String(activeMrs.length) : '' }));
+    setAmounts(amt => {
+      const other = parseFloat(amt.otherCash || '0') || 0;
+      const eftStr = cashSum > 0 ? String(cashSum) : '';
+      return {
+        ...amt,
+        eftCash: eftStr,
+        total: (cashSum + other) > 0 ? String(cashSum + other) : '0'
+      };
     });
     setHasUnsavedChanges(true);
   };
 
   const updateEftFoilRow = (idx: number, field: keyof FoilRow, val: string) => {
-    setEftFoilsRows(prev => {
-      const copy = [...prev];
-      const updated = { ...copy[idx], [field]: val };
-      if (field === 'from' || field === 'to') {
-        const f = parseInt(field === 'from' ? val : updated.from, 10);
-        const t = parseInt(field === 'to' ? val : updated.to, 10);
-        if (!isNaN(f) && !isNaN(t) && t >= f) {
-          updated.total = String(t - f + 1);
-        }
+    const nextFoils = [...eftFoilsRows];
+    while (nextFoils.length <= idx) {
+      nextFoils.push({ from: '', to: '', total: '' });
+    }
+    const updated = { ...nextFoils[idx], [field]: val };
+    if (field === 'from' || field === 'to') {
+      const fStr = String(field === 'from' ? val : updated.from).trim();
+      const tStr = String(field === 'to' ? val : updated.to).trim();
+      const f = parseInt(fStr, 10);
+      let t = parseInt(tStr, 10);
+      if (fStr && tStr && tStr.length < fStr.length && /^\d+$/.test(fStr) && /^\d+$/.test(tStr)) {
+        const expanded = parseInt(fStr.slice(0, fStr.length - tStr.length) + tStr, 10);
+        if (!isNaN(expanded) && expanded >= f) t = expanded;
       }
-      copy[idx] = updated;
-      return copy;
-    });
+      if (!isNaN(f) && !isNaN(t) && t >= f) {
+        updated.total = String(t - f + 1);
+      }
+    }
+    nextFoils[idx] = updated;
+    const totalFoils = nextFoils.reduce((sum, r) => sum + (parseInt(r.total, 10) || 0), 0);
+    setEftFoilsRows(nextFoils);
+    setEnclosures(enc => ({ ...enc, comT12: totalFoils > 0 ? String(totalFoils) : '' }));
     setHasUnsavedChanges(true);
   };
 
@@ -604,15 +698,71 @@ export default function RemittanceDocument({
       }}>
         {/* Left: Selectors */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
-          {!isEmployee && (
-            <div style={{ minWidth: '220px' }}>
+          {!isEmployee && categories && categories.length > 0 && (
+            <div style={{ minWidth: '170px' }}>
+              <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#D4A15C', marginBottom: '2px' }}>
+                CATEGORY:
+              </label>
+              <select
+                value={selectedCatId}
+                onChange={(e) => {
+                  if (setSelectedCatId) setSelectedCatId(e.target.value);
+                }}
+                style={{
+                  background: '#0D0D0F',
+                  border: '1px solid #444',
+                  color: '#fff',
+                  padding: '6px 10px',
+                  borderRadius: '6px',
+                  fontSize: '0.85rem',
+                  fontWeight: 600,
+                  width: '100%'
+                }}
+              >
+                {categories.map((cat: any) => (
+                  <option key={cat.id} value={String(cat.id)}>
+                    {cat.name} ({cat.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {isEmployee ? (
+            <div>
+              <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#D4A15C', marginBottom: '2px' }}>
+                EMPLOYEE (YOUR PROFILE):
+              </label>
+              <div style={{
+                padding: '6px 12px',
+                borderRadius: '6px',
+                background: 'rgba(56, 189, 248, 0.08)',
+                border: '1px solid rgba(56, 189, 248, 0.35)',
+                color: '#38bdf8',
+                fontWeight: 700,
+                fontSize: '0.85rem',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px'
+              }}>
+                <span>👤</span>
+                <span>{employeeMeta.name || selectedStaffObj?.name || loggedInUser?.name || 'My MR Statement'}</span>
+                {(employeeMeta.pfNo || selectedStaffObj?.pf_no || loggedInUser?.pf_no || loggedInUser?.username) && (
+                  <span style={{ opacity: 0.8, fontSize: '0.78rem' }}>
+                    (PF: {employeeMeta.pfNo || selectedStaffObj?.pf_no || loggedInUser?.pf_no || loggedInUser?.username})
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div style={{ minWidth: '240px' }}>
               <label style={{ display: 'block', fontSize: '0.72rem', fontWeight: 700, color: '#D4A15C', marginBottom: '2px' }}>
                 SELECT EMPLOYEE:
               </label>
               <SearchableStaffSelect
-                staffList={staffList}
-                selectedStaffId={selectedStaffId}
-                onSelect={(id) => {
+                staffList={sortedStaffList}
+                value={effectiveStaffId}
+                onChange={(id) => {
                   if (setSelectedStaffId) setSelectedStaffId(id);
                 }}
               />
@@ -677,8 +827,13 @@ export default function RemittanceDocument({
 
         {/* Right: Actions */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-          {statusMsg && (
-            <span style={{ fontSize: '0.82rem', color: statusMsg.includes('✓') ? '#10b981' : '#f59e0b', fontWeight: 600 }}>
+          {loading && (
+            <span style={{ fontSize: '0.82rem', color: '#38bdf8', fontWeight: 700 }}>
+              ⏳ Loading MR Statement...
+            </span>
+          )}
+          {!loading && statusMsg && (
+            <span style={{ fontSize: '0.82rem', color: statusMsg.includes('✓') ? '#10b981' : '#f87171', fontWeight: 600 }}>
               {statusMsg}
             </span>
           )}
@@ -991,7 +1146,7 @@ export default function RemittanceDocument({
                 </tr>
               </thead>
               <tbody>
-                {Array.from({ length: 6 }).map((_, idx) => {
+                {Array.from({ length: Math.max(6, eftFoilsRows.length, cancelledFoilsRows.length) }).map((_, idx) => {
                   const used = eftFoilsRows[idx] || { from: '', to: '', total: '' };
                   const canc = cancelledFoilsRows[idx] || { from: '', to: '', total: '' };
                   return (
@@ -1348,7 +1503,17 @@ export default function RemittanceDocument({
                         type="text"
                         value={amounts.otherCash}
                         onChange={(e) => {
-                          setAmounts(prev => ({ ...prev, otherCash: e.target.value }));
+                          const nextOther = e.target.value;
+                          setAmounts(prev => {
+                            const eftNum = parseFloat(prev.eftCash || '0') || 0;
+                            const otherNum = parseFloat(nextOther || '0') || 0;
+                            const sum = eftNum + otherNum;
+                            return {
+                              ...prev,
+                              otherCash: nextOther,
+                              total: sum > 0 ? String(sum) : '0'
+                            };
+                          });
                           setHasUnsavedChanges(true);
                         }}
                         style={{ ...cellInputStyle, textAlign: 'right', paddingRight: '6px' }}
@@ -1453,16 +1618,16 @@ export default function RemittanceDocument({
       </div>
 
       {/* Signature Modal */}
-      {showSignatureModal && selectedStaffId && (
+      {showSignatureModal && effectiveStaffId && (
         <DigitalSignatureModal
           isOpen={showSignatureModal}
           onClose={() => setShowSignatureModal(false)}
-          staffId={selectedStaffId}
+          staffId={effectiveStaffId}
           staffName={employeeMeta.name}
           designation={employeeMeta.designationSign || employeeMeta.designation}
           pfNo={employeeMeta.pfNo}
           currentSignature={employeeMeta.signatureData}
-          authToken={authToken}
+          authToken={authToken || undefined}
           onSaveSignature={(newSig) => {
             setEmployeeMeta(prev => ({ ...prev, signatureData: newSig }));
             setHasUnsavedChanges(true);

@@ -14,7 +14,7 @@
  *    - `/documents/ta`         -> TA Journal Document (`activeTab = 'documents', docSubTab = 'ta'`)
  *    - `/documents/nda`        -> NDA Journal Document (`activeTab = 'documents', docSubTab = 'nda'`)
  *    - `/documents/diary`      -> Diary (E.F.T) Document (`activeTab = 'documents', docSubTab = 'diary'`)
- *    - `/documents/earnings`   -> Daily Earnings Sheet (`activeTab = 'documents', docSubTab = 'earnings'`)
+ *    - `/documents/remittance` -> MR Statement Document (`activeTab = 'documents', docSubTab = 'remittance'`)
  *    - `/documents/muster`     -> Individual Muster (`activeTab = 'documents', docSubTab = 'muster'`)
  *    - `/documents/amenity`    -> Amenity Booking Chart (`activeTab = 'documents', docSubTab = 'amenity'`)
  *    - `/muster`               -> Muster Details / Attendance Roll (`activeTab = 'muster'`)
@@ -139,14 +139,6 @@ export const TAB_ROUTE_DIRECTORY: TabRouteEntry[] = [
     docSubTab: 'diary',
     label: 'Diary E.F.T (Documents Hub)',
     icon: '📔'
-  },
-  {
-    path: '/documents/earnings',
-    aliases: ['/earnings', '/daily-earnings'],
-    activeTab: 'documents',
-    docSubTab: 'earnings',
-    label: 'Daily Earnings (Documents Hub)',
-    icon: '💰'
   },
   {
     path: '/documents/remittance',
@@ -468,36 +460,7 @@ export const MODULE_DATA_FLOW_INFO: Record<string, ModuleDataFlowInfo> = {
       'NDA Journal (nda_entries)',
       'Audit Logs (audit_logs)'
     ],
-    summary: 'Saving the Staff Diary writes to `diary_entries`, cross-saves EFT cases/amounts into `daily_earnings_entries`, and syncs duty updates across Roster, Muster, TA, and NDA.'
-  },
-  'daily-earnings': {
-    title: 'Daily Earnings & EFT Checking Sheet',
-    icon: '💰',
-    frontendRoute: '/documents/earnings (alias: /earnings)',
-    frontendSource: 'DailyEarningsDocument.jsx',
-    readEndpoints: [
-      'GET /api/documents/daily-earnings',
-      'GET /api/documents/daily-earnings/staff/:staffId',
-      'GET /api/documents/daily-earnings/range'
-    ],
-    writeEndpoints: [
-      'POST /api/documents/daily-earnings',
-      'POST /api/documents/daily-earnings/staff/:staffId',
-      'POST /api/documents/daily-earnings/range',
-      'DELETE /api/documents/daily-earnings'
-    ],
-    primaryTables: ['daily_earnings_entries', 'diary_entries'],
-    syncedTargets: [
-      'Staff Diary (diary_entries)',
-      'Daily Summary Table (overrides)',
-      'Monthly Movement Grid (overrides)',
-      'Muster Roll (muster_records)',
-      'LR Sheet (lr_sheet_records)',
-      'TA Approvals & TA Journal (ta_approvals, ta_entries)',
-      'NDA Journal (nda_entries)',
-      'Audit Logs (audit_logs)'
-    ],
-    summary: 'Saving Daily Earnings writes to `daily_earnings_entries` one employee at a time, syncs EFT figures with `diary_entries`, and updates working duties across Roster, Muster, TA, and NDA.'
+    summary: 'Saving the Staff Diary writes to `diary_entries` and syncs duty updates across Roster, Muster, TA, and NDA.'
   },
   'links-master': {
     title: 'Train Roster & Cyclic Link Sets',

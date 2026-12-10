@@ -17014,7 +17014,11 @@ function mergeEftFoilRangesFromDiary(diaryRows: any[]) {
     const issued = r.total_issued !== null && r.total_issued !== undefined && r.total_issued !== '' ? parseInt(r.total_issued, 10) : NaN;
     if (!fStr && !tStr && isNaN(issued)) continue;
     const fNum = parseInt(fStr, 10);
-    const tNum = parseInt(tStr, 10);
+    let tNum = parseInt(tStr, 10);
+    if (fStr && tStr && tStr.length < fStr.length && /^\d+$/.test(fStr) && /^\d+$/.test(tStr)) {
+      const expanded = parseInt(fStr.slice(0, fStr.length - tStr.length) + tStr, 10);
+      if (!isNaN(expanded) && expanded >= fNum) tNum = expanded;
+    }
     let totalCount = !isNaN(issued) ? issued : (!isNaN(fNum) && !isNaN(tNum) && tNum >= fNum ? (tNum - fNum + 1) : NaN);
 
     if (ranges.length > 0 && !isNaN(fNum) && !isNaN(tNum)) {
@@ -17454,16 +17458,16 @@ app.post('/api/documents/remittance/:staffId', authenticateToken, requireAdminOr
     }
 
     if (employee_meta) {
-      const { name, designation, signature_data } = employee_meta;
-      await run(
-        `UPDATE staff 
-         SET name = COALESCE(?, name),
-             designation = COALESCE(?, designation),
-             signature_data = COALESCE(?, signature_data),
-             signature_updated_at = CASE WHEN ? IS NOT NULL THEN CURRENT_TIMESTAMP ELSE signature_updated_at END
-         WHERE id = ?`,
-        [name, designation, signature_data, signature_data, staffId]
-      );
+      const { signature_data } = employee_meta;
+      if (signature_data) {
+        await run(
+          `UPDATE staff 
+           SET signature_data = ?,
+               signature_updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?`,
+          [signature_data, staffId]
+        );
+      }
     }
 
     const staffRow = await get('SELECT name FROM staff WHERE id = ?', [staffId]);

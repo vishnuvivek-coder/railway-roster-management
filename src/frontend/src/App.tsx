@@ -36,7 +36,6 @@
  *     • TA Journal     (`TaDocument.jsx`)            -> `GET/POST/DELETE /api/documents/ta/:staffId`      -> `ta_entries`
  *     • NDA Journal    (`NdaDocument.jsx`)           -> `GET/POST/DELETE /api/documents/nda/:staffId`     -> `nda_entries`
  *     • Staff Diary    (`DiaryDocument.jsx`)         -> `GET/POST/DELETE /api/documents/diary/:staffId`   -> `diary_entries`
- *     • Daily Earnings (`DailyEarningsDocument.jsx`) -> `GET/POST/DELETE /api/documents/daily-earnings*`  -> `daily_earnings_entries`
  *
  *  7. Audit Logs & Universal Undo (`activeTab === 'audit'`)
  *     • Reads : `GET /api/audit-logs`, `GET /api/system/data-flow-map`
@@ -51,7 +50,6 @@ import AuthScreen from './AuthScreen';
 import TaDocument from './TaDocument';
 import NdaDocument from './NdaDocument';
 import DiaryDocument from './DiaryDocument';
-import DailyEarningsDocument from './DailyEarningsDocument';
 import RemittanceDocument from './RemittanceDocument';
 import IndividualMusterDocument from './IndividualMusterDocument';
 import DailyAmenityBookingDocument from './DailyAmenityBookingDocument';
@@ -1525,6 +1523,14 @@ export default function App() {
       return '10';
     }
   });
+  const [mountedDocTabs, setMountedDocTabs] = useState<string[]>(() =>
+    activeTab === 'documents' && docSubTab ? [docSubTab] : []
+  );
+  useEffect(() => {
+    if (activeTab === 'documents' && docSubTab) {
+      setMountedDocTabs(prev => (prev.includes(docSubTab) ? prev : [...prev, docSubTab]));
+    }
+  }, [activeTab, docSubTab]);
   const [individualMusterModalOpen, setIndividualMusterModalOpen] = useState(false);
   // View mode for Daily Summary Table: 'slot_view' (Daily Duty Allocation Roster) vs 'two_page' (2-Page E.F.T Earnings Statement)
   const [dailySummaryViewMode, setDailySummaryViewMode] = useState<'two_page' | 'slot_view'>('slot_view');
@@ -2327,8 +2333,12 @@ export default function App() {
   const handleLogout = () => {
     localStorage.removeItem('railway_auth_token');
     localStorage.removeItem('railway_user');
+    localStorage.removeItem('railway_doc_staff_id');
     setCurrentUser(null);
     setAuthToken(null);
+    setSelectedStaffId('');
+    setDocStaffId('');
+    setMountedDocTabs([]);
     setActiveTab('daily');
   };
 
@@ -2384,7 +2394,7 @@ export default function App() {
         setActiveTab('daily');
       }
       // Restrict docSubTab if on unauthorized doc tab
-      const allowedDocSubTabs = ['ta', 'nda', 'diary', 'earnings', 'remittance'];
+      const allowedDocSubTabs = ['ta', 'nda', 'diary', 'remittance'];
       if (activeTab === 'documents' && !allowedDocSubTabs.includes(docSubTab)) {
         setDocSubTab('ta');
       }
@@ -2566,7 +2576,7 @@ export default function App() {
       .then(res => res.json())
       .then(data => {
         setStaffList(data);
-        if (data && data.length > 0) {
+        if (data && data.length > 0 && !(isEmployee && currentUser?.staff_id)) {
           setSelectedStaffId(prev => {
             const exists = data.some(s => String(s.id) === String(prev));
             return exists ? prev : String(data[0].id);
@@ -2966,7 +2976,6 @@ export default function App() {
     window.addEventListener('railway_muster_updated', handleUniversalRosterUpdate);
     window.addEventListener('railway_lr_updated', handleUniversalRosterUpdate);
     window.addEventListener('railway_ta_updated', handleAuditOnlyUpdate);
-    window.addEventListener('railway_earnings_updated', handleAuditOnlyUpdate);
     window.addEventListener('railway_audit_updated', handleAuditOnlyUpdate);
     return () => {
       window.removeEventListener('railway_roster_data_updated', handleUniversalRosterUpdate);
@@ -2974,7 +2983,6 @@ export default function App() {
       window.removeEventListener('railway_muster_updated', handleUniversalRosterUpdate);
       window.removeEventListener('railway_lr_updated', handleUniversalRosterUpdate);
       window.removeEventListener('railway_ta_updated', handleAuditOnlyUpdate);
-      window.removeEventListener('railway_earnings_updated', handleAuditOnlyUpdate);
       window.removeEventListener('railway_audit_updated', handleAuditOnlyUpdate);
     };
   }, [selectedDate, movementStartDate, movementEndDate, year, month, selectedCatId]);
@@ -5367,9 +5375,12 @@ export default function App() {
             setSelectedCatId(String(user.category_id));
           }
           if (user.staff_id) {
-            setSelectedStaffId(String(user.staff_id));
-            setDocStaffId(String(user.staff_id));
+            const empId = String(user.staff_id);
+            setSelectedStaffId(empId);
+            setDocStaffId(empId);
+            try { localStorage.setItem('railway_doc_staff_id', empId); } catch (e) {}
           }
+          setMountedDocTabs(activeTab === 'documents' && docSubTab ? [docSubTab] : []);
         }} 
       />
     );
@@ -5505,13 +5516,6 @@ export default function App() {
                 <span>📖</span> My Staff Diary (E.F.T)
               </li>
               <li 
-                className={`nav-item ${activeTab === 'documents' && docSubTab === 'earnings' ? 'active' : ''}`}
-                onClick={() => { setActiveTab('documents'); setDocSubTab('earnings'); setIsMobileMenuOpen(false); }}
-                title="Path: /documents/earnings"
-              >
-                <span>💰</span> My Daily Earnings
-              </li>
-              <li 
                 className={`nav-item ${activeTab === 'documents' && docSubTab === 'remittance' ? 'active' : ''}`}
                 onClick={() => { setActiveTab('documents'); setDocSubTab('remittance'); setIsMobileMenuOpen(false); }}
                 title="Path: /documents/remittance"
@@ -5588,7 +5592,7 @@ export default function App() {
           <li 
             className={`nav-item ${activeTab === 'documents' ? 'active' : ''}`}
             onClick={() => { setActiveTab('documents'); setIsMobileMenuOpen(false); }}
-            title="Paths: /documents/ta, /documents/nda, /documents/diary, /documents/earnings, /documents/muster, /documents/amenity"
+            title="Paths: /documents/ta, /documents/nda, /documents/diary, /documents/remittance, /documents/muster, /documents/amenity"
           >
             <span>📑</span> DOCUMENTS
           </li>
@@ -16003,7 +16007,6 @@ export default function App() {
             { id: 'TA', label: '🚆 TA Journal & Approvals' },
             { id: 'NDA', label: '🌙 NDA Journal' },
             { id: 'Diary', label: '📔 Staff Diary' },
-            { id: 'Daily Earnings', label: '💰 Daily Earnings' },
             { id: 'Leave / Swap', label: '🔄 Leave / Swap / Duty Change' },
             { id: 'LR Sheet', label: '🗂️ LR Sheet' },
             { id: 'Staff', label: '👤 Staff & Master Data' }
@@ -16040,7 +16043,7 @@ export default function App() {
                 <div>
                   <div className="card-title" style={{ margin: 0 }}>System Audit Trail — What Is Saved & Where It Is Saved</div>
                   <div style={{ fontSize: '0.8rem', color: 'var(--color-text-secondary)', marginTop: '2px' }}>
-                    Complete real-time record of every save, edit, sync, and reset across Daily Summary, Monthly Movement, Muster Roll, TA, NDA, Diary, Daily Earnings, Leave/Swap, and LR Sheet.
+                    Complete real-time record of every save, edit, sync, and reset across Daily Summary, Monthly Movement, Muster Roll, TA, NDA, Diary, Leave/Swap, and LR Sheet.
                   </div>
                 </div>
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
@@ -16831,28 +16834,6 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => setDocSubTab('earnings')}
-                className="btn"
-                style={{
-                  padding: '8px 20px',
-                  borderRadius: '20px',
-                  fontWeight: 700,
-                  fontSize: '0.88rem',
-                  background: docSubTab === 'earnings'
-                    ? 'linear-gradient(135deg, var(--primary), var(--primary-hover))'
-                    : 'rgba(255,255,255,0.03)',
-                  color: docSubTab === 'earnings' ? '#0D0D0F' : 'var(--color-text-secondary)',
-                  border: docSubTab === 'earnings' ? '1px solid var(--primary)' : '1px solid var(--border-glass)',
-                  boxShadow: docSubTab === 'earnings' ? '0 4px 16px rgba(212, 161, 92, 0.4)' : 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.2s ease'
-                }}
-              >
-                💰 Daily Earnings
-              </button>
-
-              <button
-                type="button"
                 onClick={() => setDocSubTab('remittance')}
                 className="btn"
                 style={{
@@ -16922,169 +16903,155 @@ export default function App() {
               )}
             </div>
 
-            <div style={{ display: docSubTab === 'ta' ? 'block' : 'none' }}>
-              <TaDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
+            {mountedDocTabs.includes('ta') && (
+              <div style={{ display: docSubTab === 'ta' ? 'block' : 'none' }}>
+                <TaDocument
+                  authToken={authToken}
+                  isEmployee={isEmployee}
+                  lockedStaffId={currentUser?.staff_id}
+                  categories={categories}
+                  selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
+                  setSelectedCatId={setSelectedCatId}
+                  selectedStaffId={docStaffId}
+                  setSelectedStaffId={(id) => {
+                    setDocStaffId(id);
+                    try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
+                  }}
+                  year={docYear}
+                  setYear={(y) => {
+                    setDocYear(y);
+                    try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
+                  }}
+                  month={docMonth}
+                  setMonth={(m) => {
+                    setDocMonth(m);
+                    try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
+                  }}
+                />
+              </div>
+            )}
 
-            <div style={{ display: docSubTab === 'nda' ? 'block' : 'none' }}>
-              <NdaDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
+            {mountedDocTabs.includes('nda') && (
+              <div style={{ display: docSubTab === 'nda' ? 'block' : 'none' }}>
+                <NdaDocument
+                  authToken={authToken}
+                  isEmployee={isEmployee}
+                  lockedStaffId={currentUser?.staff_id}
+                  categories={categories}
+                  selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
+                  setSelectedCatId={setSelectedCatId}
+                  selectedStaffId={docStaffId}
+                  setSelectedStaffId={(id) => {
+                    setDocStaffId(id);
+                    try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
+                  }}
+                  year={docYear}
+                  setYear={(y) => {
+                    setDocYear(y);
+                    try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
+                  }}
+                  month={docMonth}
+                  setMonth={(m) => {
+                    setDocMonth(m);
+                    try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
+                  }}
+                />
+              </div>
+            )}
 
-            <div style={{ display: docSubTab === 'diary' ? 'block' : 'none' }}>
-              <DiaryDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
+            {mountedDocTabs.includes('diary') && (
+              <div style={{ display: docSubTab === 'diary' ? 'block' : 'none' }}>
+                <DiaryDocument
+                  authToken={authToken}
+                  isEmployee={isEmployee}
+                  lockedStaffId={currentUser?.staff_id}
+                  categories={categories}
+                  selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
+                  setSelectedCatId={setSelectedCatId}
+                  selectedStaffId={docStaffId}
+                  setSelectedStaffId={(id) => {
+                    setDocStaffId(id);
+                    try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
+                  }}
+                  year={docYear}
+                  setYear={(y) => {
+                    setDocYear(y);
+                    try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
+                  }}
+                  month={docMonth}
+                  setMonth={(m) => {
+                    setDocMonth(m);
+                    try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
+                  }}
+                />
+              </div>
+            )}
 
-            <div style={{ display: docSubTab === 'earnings' ? 'block' : 'none' }}>
-              <DailyEarningsDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
+            {mountedDocTabs.includes('remittance') && (
+              <div style={{ display: docSubTab === 'remittance' ? 'block' : 'none' }}>
+                <RemittanceDocument
+                  authToken={authToken}
+                  isEmployee={isEmployee}
+                  lockedStaffId={currentUser?.staff_id}
+                  categories={categories}
+                  selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
+                  setSelectedCatId={setSelectedCatId}
+                  selectedStaffId={docStaffId}
+                  setSelectedStaffId={(id) => {
+                    setDocStaffId(id);
+                    try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
+                  }}
+                  year={docYear}
+                  setYear={(y) => {
+                    setDocYear(y);
+                    try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
+                  }}
+                  month={docMonth}
+                  setMonth={(m) => {
+                    setDocMonth(m);
+                    try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
+                  }}
+                />
+              </div>
+            )}
 
-            <div style={{ display: docSubTab === 'remittance' ? 'block' : 'none' }}>
-              <RemittanceDocument
-                authToken={authToken}
-                isEmployee={isEmployee}
-                lockedStaffId={currentUser?.staff_id}
-                categories={categories}
-                selectedCatId={isEmployee && currentUser?.category_id ? String(currentUser.category_id) : selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
+            {!isEmployee && mountedDocTabs.includes('muster') && (
+              <div style={{ display: docSubTab === 'muster' ? 'block' : 'none' }}>
+                <IndividualMusterDocument
+                  authToken={authToken}
+                  isAdmin={isAdmin}
+                  categories={categories}
+                  selectedCatId={selectedCatId}
+                  setSelectedCatId={setSelectedCatId}
+                  selectedStaffId={docStaffId}
+                  setSelectedStaffId={(id) => {
+                    setDocStaffId(id);
+                    try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
+                  }}
+                  year={docYear}
+                  setYear={(y) => {
+                    setDocYear(y);
+                    try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
+                  }}
+                  month={docMonth}
+                  setMonth={(m) => {
+                    setDocMonth(m);
+                    try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
+                  }}
+                />
+              </div>
+            )}
 
-            <div style={{ display: docSubTab === 'muster' ? 'block' : 'none' }}>
-              <IndividualMusterDocument
-                authToken={authToken}
-                isAdmin={isAdmin}
-                categories={categories}
-                selectedCatId={selectedCatId}
-                setSelectedCatId={setSelectedCatId}
-                selectedStaffId={docStaffId}
-                setSelectedStaffId={(id) => {
-                  setDocStaffId(id);
-                  try { localStorage.setItem('railway_doc_staff_id', id); } catch (e) {}
-                }}
-                year={docYear}
-                setYear={(y) => {
-                  setDocYear(y);
-                  try { localStorage.setItem('railway_doc_year', y); } catch (e) {}
-                }}
-                month={docMonth}
-                setMonth={(m) => {
-                  setDocMonth(m);
-                  try { localStorage.setItem('railway_doc_month', m); } catch (e) {}
-                }}
-              />
-            </div>
-
-            <div style={{ display: docSubTab === 'amenity' ? 'block' : 'none' }}>
-              <DailyAmenityBookingDocument
-                authToken={authToken}
-                categories={categories}
-                selectedDate={selectedDate}
-                setSelectedDate={setSelectedDate}
-              />
-            </div>
+            {!isEmployee && mountedDocTabs.includes('amenity') && (
+              <div style={{ display: docSubTab === 'amenity' ? 'block' : 'none' }}>
+                <DailyAmenityBookingDocument
+                  authToken={authToken}
+                  categories={categories}
+                  selectedDate={selectedDate}
+                  setSelectedDate={setSelectedDate}
+                />
+              </div>
+            )}
           </div>
         </div>
 
