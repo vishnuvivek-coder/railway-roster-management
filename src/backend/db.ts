@@ -6,6 +6,7 @@ const mysql = require('mysql2/promise');
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
+const { applySeniorityPdfEnrichment } = require('./seniority_pdf_enrichment');
 
 const dbPath = path.join(__dirname, 'roster.db');
 const schemaSqlPath = path.join(__dirname, 'mysql_schema.sql');
@@ -78,15 +79,42 @@ const normalizeSqlForMysql = (sql) => {
   return cleanSql;
 };
 
+// Transient MySQL connection errors that are safe to retry once on a fresh pooled connection
+const isTransientMysqlError = (err: any) => {
+  if (!err) return false;
+  const code = String(err.code || '');
+  const msg = String(err.message || '');
+  return (
+    code === 'PROTOCOL_CONNECTION_LOST' ||
+    code === 'ECONNRESET' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EPIPE' ||
+    msg.includes('Connection lost') ||
+    msg.includes('closed state')
+  );
+};
+
+const runMysqlPoolQuery = async (client: any, isInTx: boolean, cleanSql: string, params: any) => {
+  try {
+    return await client.query(cleanSql, params);
+  } catch (err) {
+    if (!isInTx && mysqlPool && isTransientMysqlError(err)) {
+      return await mysqlPool.query(cleanSql, params);
+    }
+    throw err;
+  }
+};
+
 // Helper to run SQL with automatic dialect normalization
 const run = async (sql: any, params: any = []): Promise<any> => {
   await ensureDbReady();
   const txStore = txStorage.getStore();
   if (activeEngine === 'mysql') {
     const cleanSql = normalizeSqlForMysql(sql);
-    const client = (txStore && txStore.mysqlConnection) ? txStore.mysqlConnection : mysqlPool;
+    const isInTx = Boolean(txStore && txStore.mysqlConnection);
+    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
     if (client) {
-      const [result] = await client.query(cleanSql, params);
+      const [result] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
       return {
         lastID: result ? result.insertId : null,
         changes: result ? result.affectedRows : 0
@@ -108,9 +136,10 @@ const all = async (sql: any, params: any = []): Promise<any> => {
   const txStore = txStorage.getStore();
   if (activeEngine === 'mysql') {
     const cleanSql = normalizeSqlForMysql(sql);
-    const client = (txStore && txStore.mysqlConnection) ? txStore.mysqlConnection : mysqlPool;
+    const isInTx = Boolean(txStore && txStore.mysqlConnection);
+    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
     if (client) {
-      const [rows] = await client.query(cleanSql, params);
+      const [rows] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
       return rows || [];
     }
   }
@@ -129,9 +158,10 @@ const get = async (sql: any, params: any = []): Promise<any> => {
   const txStore = txStorage.getStore();
   if (activeEngine === 'mysql') {
     const cleanSql = normalizeSqlForMysql(sql);
-    const client = (txStore && txStore.mysqlConnection) ? txStore.mysqlConnection : mysqlPool;
+    const isInTx = Boolean(txStore && txStore.mysqlConnection);
+    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
     if (client) {
-      const [rows] = await client.query(cleanSql, params);
+      const [rows] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
       return rows && rows.length > 0 ? rows[0] : null;
     }
   }
@@ -243,18 +273,37 @@ async function initDbInternal() {
         user,
         password,
         database,
-        connectTimeout: 10000,
+        connectTimeout: 15000,
         waitForConnections: true,
         connectionLimit: 20,
         queueLimit: 0,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10000,
+        maxIdle: 5,
+        idleTimeout: 30000,
         multipleStatements: true,
         decimalNumbers: true,
         dateStrings: true,
         ...(sslConfig ? { ssl: sslConfig } : {})
       });
 
-      // Verify connection
-      await mysqlPool.query('SELECT 1');
+      // Verify connection with brief retry to absorb transient cloud proxy drops
+      let verified = false;
+      let lastVerifyErr: any = null;
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+          await mysqlPool.query('SELECT 1');
+          verified = true;
+          break;
+        } catch (vErr: any) {
+          lastVerifyErr = vErr;
+          if (attempt < 3) {
+            console.warn(`[DB Engine] MySQL handshake attempt ${attempt}/3 failed (${vErr.message}); retrying...`);
+            await new Promise(resolve => setTimeout(resolve, 1500));
+          }
+        }
+      }
+      if (!verified) throw lastVerifyErr;
       activeEngine = 'mysql';
 
       console.log(`\n================================================================`);
@@ -286,6 +335,20 @@ async function initDbInternal() {
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN to_date DATE DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN total_days INT DEFAULT 2"); } catch (_) {}
       try { await mysqlPool.query("UPDATE non_daily_trains SET total_days = 3 WHERE train_number IN ('22882', '17221', '17069', '17261')"); } catch (_) {}
+      const seniorityNewMySqlCols = [
+        ['hrms_id', 'VARCHAR(50) DEFAULT NULL'],
+        ['depot', 'VARCHAR(100) DEFAULT NULL'],
+        ['working_station', 'VARCHAR(100) DEFAULT NULL'],
+        ['joining_date_depot', 'VARCHAR(50) DEFAULT NULL'],
+        ['actually_working_depot', 'VARCHAR(120) DEFAULT NULL'],
+        ['pay_level', 'VARCHAR(20) DEFAULT NULL'],
+        ['pay_grade', 'VARCHAR(30) DEFAULT NULL'],
+        ['basic_pay', 'VARCHAR(30) DEFAULT NULL'],
+        ['gross_amount', 'VARCHAR(30) DEFAULT NULL']
+      ];
+      for (const [colName, colDef] of seniorityNewMySqlCols) {
+        try { await mysqlPool.query(`ALTER TABLE seniority_list ADD COLUMN ${colName} ${colDef}`); } catch (_) {}
+      }
       try {
         await mysqlPool.query(`
           CREATE TABLE IF NOT EXISTS general_summary_remittance (
@@ -326,6 +389,10 @@ async function initDbInternal() {
       if (!staffCount || staffCount.count === 0) {
         console.log(`[DB Engine] ℹ️ MySQL tables are ready but no staff data found.`);
         console.log(`   → Run 'npm run migrate:mysql' to migrate from local SQLite, or seed manually.`);
+      } else {
+        await applySeniorityPdfEnrichment({ run, get, all }).catch((e: any) =>
+          console.warn('Seniority PDF enrichment warning (MySQL):', e?.message || e)
+        );
       }
 
       return; // SUCCESS — do not fall through to SQLite
@@ -1783,6 +1850,21 @@ async function initDbInternal() {
   try {
     await run("ALTER TABLE seniority_list ADD COLUMN working_designation TEXT");
   } catch (e) { }
+  for (const colName of [
+    'hrms_id',
+    'depot',
+    'working_station',
+    'joining_date_depot',
+    'actually_working_depot',
+    'pay_level',
+    'pay_grade',
+    'basic_pay',
+    'gross_amount'
+  ]) {
+    try {
+      await run(`ALTER TABLE seniority_list ADD COLUMN ${colName} TEXT`);
+    } catch (e) { }
+  }
 
   // Keep VS Chandrika in TTI list (not in COR list) for working purposes
   try {
@@ -1827,6 +1909,13 @@ async function initDbInternal() {
     }
   }
 
+  // Apply PDF seniority enrichment (new detail columns + PF corrections + K Danial if missing) before staff sync
+  try {
+    await applySeniorityPdfEnrichment({ run, get, all });
+  } catch (e: any) {
+    console.error('Failed to apply seniority PDF enrichment:', e?.message || e);
+  }
+
   // Sync staff table with seniority_list table (seniority_no, pf_no, designation)
   try {
     const norm = (s) => (s || '').toUpperCase().replace(/[\.\s_\-]/g, '');
@@ -1855,6 +1944,7 @@ async function initDbInternal() {
 
     for (const staff of allStaff) {
       if (!staff.name || staff.name.toUpperCase().includes('VACANT')) continue;
+      if (staff.name.trim().toUpperCase() === 'K DANIAL' && staff.designation !== 'CCTC' && staff.seniority_no) continue;
 
       let match = null;
       if (manualMap[staff.name.trim()]) {
@@ -1864,7 +1954,8 @@ async function initDbInternal() {
 
       if (!match) {
         const sNorm = norm(staff.name);
-        match = allSeniority.find(sen => norm(sen.name) === sNorm);
+        match = allSeniority.find(sen => norm(sen.name) === sNorm && (!staff.designation || norm(sen.designation) === norm(staff.designation)))
+          || allSeniority.find(sen => norm(sen.name) === sNorm);
       }
 
       if (!match) {
@@ -1874,8 +1965,8 @@ async function initDbInternal() {
 
       if (match) {
         await run(
-          `UPDATE staff SET seniority_no = ?, pf_no = ?, designation = COALESCE(NULLIF(designation, ''), ?) WHERE id = ?`,
-          [match.sl_no, match.pf_number, match.designation, staff.id]
+          `UPDATE staff SET seniority_no = ?, pf_no = ?, designation = COALESCE(NULLIF(designation, ''), ?), hrms_id = COALESCE(NULLIF(TRIM(hrms_id), ''), ?) WHERE id = ?`,
+          [match.sl_no, match.pf_number, match.designation, match.hrms_id || null, staff.id]
         );
       }
     }

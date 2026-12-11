@@ -2465,9 +2465,20 @@ export default function App() {
     if (selectedCatId) fetchStaff();
   }, [selectedCatId, month, year, selectedDate]);
 
+  const getAuthHeaders = (extra = {}) => {
+    const token = authToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '');
+    return {
+      ...extra,
+      ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+    };
+  };
+
   const fetchDailyDuties = () => {
     setLoadingDaily(true);
-    fetch(`${API_BASE}/reports/daily-view?date=${selectedDate}`)
+    fetch(`${API_BASE}/reports/daily-view?date=${selectedDate}`, {
+      cache: 'no-store',
+      headers: getAuthHeaders()
+    })
       .then(res => res.json())
       .then(data => {
         setDailyDuties(data);
@@ -2499,7 +2510,10 @@ export default function App() {
       url += `&start_date=${s}&end_date=${e}`;
     }
 
-    fetch(url)
+    fetch(url, {
+      cache: 'no-store',
+      headers: getAuthHeaders()
+    })
       .then(res => res.json())
       .then(data => {
         setRosterData(data);
@@ -2591,14 +2605,20 @@ export default function App() {
   };
 
   const fetchLeaveRequests = () => {
-    fetch(`${API_BASE}/leave-requests`)
+    fetch(`${API_BASE}/leave-requests`, {
+      cache: 'no-store',
+      headers: getAuthHeaders()
+    })
       .then(res => res.json())
       .then(data => setLeaveRequests(Array.isArray(data) ? data : []))
       .catch(() => setLeaveRequests([]));
   };
 
   const fetchAuditLogs = () => {
-    fetch(`${API_BASE}/audit-logs`)
+    fetch(`${API_BASE}/audit-logs`, {
+      cache: 'no-store',
+      headers: getAuthHeaders()
+    })
       .then(res => res.json())
       .then(data => setAuditLogs(Array.isArray(data) ? data : []))
       .catch(() => setAuditLogs([]));
@@ -2957,10 +2977,17 @@ export default function App() {
     }
   };
 
-  // Real-time universal synchronization across all tabs and components
+  // Real-time universal synchronization across all tabs, windows, and components
   useEffect(() => {
-    const handleUniversalRosterUpdate = () => {
-      fetch(`${API_BASE}/links`).then(r => r.json()).then(setAllLinksList).catch(() => {});
+    let channel: BroadcastChannel | null = null;
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        channel = new BroadcastChannel('railway_roster_sync');
+      }
+    } catch (e) {}
+
+    const handleUniversalRosterUpdate = (broadcast = false) => {
+      fetch(`${API_BASE}/links`, { cache: 'no-store', headers: getAuthHeaders() }).then(r => r.json()).then(setAllLinksList).catch(() => {});
       fetchDailyDuties();
       fetchRoster();
       fetchNonDailyTrains('ALL');
@@ -2969,25 +2996,55 @@ export default function App() {
       fetchAllStaff();
       fetchLeaveRequests();
       fetchAuditLogs();
+      if (broadcast === true) {
+        try {
+          if (channel) channel.postMessage({ type: 'sync', ts: Date.now() });
+          localStorage.setItem('railway_cross_tab_sync_ts', String(Date.now()));
+        } catch (e) {}
+      }
+    };
+    const onLocalUpdateEvent = () => handleUniversalRosterUpdate(true);
+    const onRemoteSync = () => handleUniversalRosterUpdate(false);
+    const onWindowFocusOrVisible = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        handleUniversalRosterUpdate(false);
+      }
+    };
+    const onStorageEvent = (e: StorageEvent) => {
+      if (e.key === 'railway_cross_tab_sync_ts') {
+        handleUniversalRosterUpdate(false);
+      }
     };
     const handleAuditOnlyUpdate = () => {
       fetchAuditLogs();
     };
-    window.addEventListener('railway_roster_data_updated', handleUniversalRosterUpdate);
-    window.addEventListener('railway_schedule_updated', handleUniversalRosterUpdate);
-    window.addEventListener('railway_muster_updated', handleUniversalRosterUpdate);
-    window.addEventListener('railway_lr_updated', handleUniversalRosterUpdate);
+    if (channel) {
+      channel.onmessage = () => onRemoteSync();
+    }
+    window.addEventListener('railway_roster_data_updated', onLocalUpdateEvent);
+    window.addEventListener('railway_duty_allotment_updated', onLocalUpdateEvent);
+    window.addEventListener('railway_schedule_updated', onLocalUpdateEvent);
+    window.addEventListener('railway_muster_updated', onLocalUpdateEvent);
+    window.addEventListener('railway_lr_updated', onLocalUpdateEvent);
     window.addEventListener('railway_ta_updated', handleAuditOnlyUpdate);
     window.addEventListener('railway_audit_updated', handleAuditOnlyUpdate);
+    window.addEventListener('focus', onWindowFocusOrVisible);
+    document.addEventListener('visibilitychange', onWindowFocusOrVisible);
+    window.addEventListener('storage', onStorageEvent);
     return () => {
-      window.removeEventListener('railway_roster_data_updated', handleUniversalRosterUpdate);
-      window.removeEventListener('railway_schedule_updated', handleUniversalRosterUpdate);
-      window.removeEventListener('railway_muster_updated', handleUniversalRosterUpdate);
-      window.removeEventListener('railway_lr_updated', handleUniversalRosterUpdate);
+      if (channel) channel.close();
+      window.removeEventListener('railway_roster_data_updated', onLocalUpdateEvent);
+      window.removeEventListener('railway_duty_allotment_updated', onLocalUpdateEvent);
+      window.removeEventListener('railway_schedule_updated', onLocalUpdateEvent);
+      window.removeEventListener('railway_muster_updated', onLocalUpdateEvent);
+      window.removeEventListener('railway_lr_updated', onLocalUpdateEvent);
       window.removeEventListener('railway_ta_updated', handleAuditOnlyUpdate);
       window.removeEventListener('railway_audit_updated', handleAuditOnlyUpdate);
+      window.removeEventListener('focus', onWindowFocusOrVisible);
+      document.removeEventListener('visibilitychange', onWindowFocusOrVisible);
+      window.removeEventListener('storage', onStorageEvent);
     };
-  }, [selectedDate, movementStartDate, movementEndDate, year, month, selectedCatId]);
+  }, [selectedDate, movementStartDate, movementEndDate, year, month, selectedCatId, authToken]);
 
   // ----------------------------------------------------
   // DAILY DUTY REGISTER HANDLERS
@@ -4949,30 +5006,46 @@ export default function App() {
   // ----------------------------------------------------
   // LEAVE REQUESTS HANDLERS
   // ----------------------------------------------------
-  const submitLeaveRequest = (e) => {
+  const submitLeaveRequest = async (e) => {
     e.preventDefault();
     const fromDate = leaveForm.from_date || leaveForm.date;
     const toDate = leaveForm.to_date || fromDate;
-    fetch(`${API_BASE}/leave-requests`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${authToken}`
-      },
-      body: JSON.stringify({
-        staff_id: parseInt(leaveForm.staff_id, 10),
-        date: fromDate,
-        from_date: fromDate,
-        to_date: toDate,
-        type: leaveForm.type,
-        swap_staff_id: leaveForm.swap_staff_id ? parseInt(leaveForm.swap_staff_id, 10) : null,
-        reason: leaveForm.reason
-      })
-    }).then(() => {
+    const effectiveLeaveStaffId = isEmployee
+      ? (currentUser?.staff_id || selectedStaffId || leaveForm.staff_id)
+      : leaveForm.staff_id;
+    const parsedStaffId = parseInt(effectiveLeaveStaffId, 10);
+    if (!parsedStaffId || isNaN(parsedStaffId)) {
+      alert('Please select a staff member before submitting.');
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE}/leave-requests`, {
+        method: 'POST',
+        headers: getAuthHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({
+          staff_id: parsedStaffId,
+          date: fromDate,
+          from_date: fromDate,
+          to_date: toDate,
+          type: leaveForm.type,
+          swap_staff_id: leaveForm.swap_staff_id ? parseInt(leaveForm.swap_staff_id, 10) : null,
+          reason: leaveForm.reason
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        alert(data.error || 'Failed to submit request.');
+        return;
+      }
       const today = getLocalDateString();
-      setLeaveForm({ staff_id: '', from_date: today, to_date: today, date: today, type: 'LEAVE', swap_staff_id: '', reason: '' });
+      setLeaveForm({ staff_id: isEmployee ? String(parsedStaffId) : '', from_date: today, to_date: today, date: today, type: 'LEAVE', swap_staff_id: '', reason: '' });
       fetchLeaveRequests();
-    });
+      try {
+        window.dispatchEvent(new CustomEvent('railway_roster_data_updated', { detail: { timestamp: Date.now() } }));
+      } catch (evtErr) {}
+    } catch (err: any) {
+      alert(err?.message || 'Network error while submitting request.');
+    }
   };
 
   const approveRequest = (id) => {
@@ -7722,7 +7795,7 @@ export default function App() {
 
                       const matchesTrainBooking = (duty) => {
                         if (!duty) return false;
-                        if (duty.status !== 'DUTY' && duty.status !== 'SUBSTITUTE') {
+                        if (!['DUTY', 'SUBSTITUTE', 'CHANGED_LINK', 'EXTRA_CREW'].includes(duty.status)) {
                           return false;
                         }
                         if (isReturnDuty(duty)) return false;
@@ -7764,7 +7837,7 @@ export default function App() {
                       // 2. Direct active link assignment (only real human staff, never VACANT)
                       let regularStaffDuty = staffDuties.find(d => 
                         !isDutyAlreadyPlaced(d, slot.firstTrain, lDef.linkNum) &&
-                        (d.status === 'DUTY' || d.status === 'SUBSTITUTE') &&
+                        ['DUTY', 'SUBSTITUTE', 'CHANGED_LINK', 'EXTRA_CREW'].includes(d.status) &&
                         !isReturnDuty(d) &&
                         (!d.train_out || d.train_out === slot.firstTrain || (slot.altFirstTrains && slot.altFirstTrains.includes(d.train_out)) || (slot.firstTrain && d.train_out.includes(slot.firstTrain))) &&
                         parseInt(d.categoryId, 10) === parseInt(lDef.categoryId, 10) && 
@@ -8154,7 +8227,7 @@ export default function App() {
                     const extraStaffDuties = staffDuties.filter(d => 
                       !isDutyAlreadyPlaced(d, slot.firstTrain, 'EXTRA') &&
                       d.name && !d.name.includes('VACANT') && d.name.trim() !== 'V' && !d.isVacant &&
-                      (d.status === 'DUTY' || d.status === 'SUBSTITUTE') &&
+                      ['DUTY', 'SUBSTITUTE', 'CHANGED_LINK', 'EXTRA_CREW'].includes(d.status) &&
                       !isReturnDuty(d) &&
                       !(parseInt(slot.slotId, 10) === 9 && parseInt(d.link_number, 10) === 9) &&
                       (
@@ -8223,7 +8296,7 @@ export default function App() {
                 const unplacedTrainStaff = staffDuties.filter(d => 
                   !isDutyAlreadyPlaced(d, d.train_out || d.train_numbers, 'SPECIAL') && 
                   d.name && !d.name.includes('VACANT') && d.name.trim() !== 'V' && !d.isVacant &&
-                  (d.status === 'DUTY' || d.status === 'SUBSTITUTE') &&
+                  ['DUTY', 'SUBSTITUTE', 'CHANGED_LINK', 'EXTRA_CREW'].includes(d.status) &&
                   !isReturnDuty(d) &&
                   !(parseInt(d.categoryId, 10) === 2 && (parseInt(d.link_number, 10) === 51 || parseInt(d.link_number, 10) === 52)) &&
                   (Boolean(d.train_out) || Boolean(d.extra_train_no))

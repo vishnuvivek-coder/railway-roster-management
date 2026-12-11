@@ -21,7 +21,7 @@ export interface DailyEarningsDocumentProps {
 }
 
 export default function DailyEarningsDocument({
-  authToken,
+  authToken: propAuthToken,
   categories = [],
   selectedCatId,
   setSelectedCatId,
@@ -34,6 +34,7 @@ export default function DailyEarningsDocument({
   isEmployee = false,
   lockedStaffId
 }: DailyEarningsDocumentProps) {
+  const authToken = propAuthToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '') || '';
   // Mode selection:
   // 'monthly'    -> Individual Staff Monthly Breakdown (1 staff for 30/31 days) - DEFAULT & PRIMARY
   // 'two_page'   -> Official 2-Page E.F.T Statement (Individual Staff)

@@ -122,6 +122,7 @@ const {
   sendSmsNotification,
   startDailySmsScheduler
 } = require('./services/sms_service');
+const { syncCorrectedPfAcrossTables } = require('./seniority_pdf_enrichment');
 
 const app = express();
 const PORT = process.env.PORT && !isNaN(parseInt(process.env.PORT, 10))
@@ -754,18 +755,56 @@ function requireAdmin(req, res, next) {
 
 // Middleware: Enforce Admin Role or Self Staff Member
 function requireAdminOrSelfStaff(staffIdParam = 'staffId') {
-  return (req, res, next) => {
-    if (!req.user) {
-      return res.status(401).json({ error: 'Authentication required' });
-    }
-    const role = (req.user.role || '').toLowerCase();
-    if (role === 'admin') return next();
+  return async (req, res, next) => {
+    try {
+      if (!req.user) {
+        return res.status(401).json({ error: 'Authentication required' });
+      }
+      const role = (req.user.role || '').toLowerCase();
+      if (role === 'admin') return next();
 
-    const targetStaffId = req.params[staffIdParam] || req.body[staffIdParam] || req.query[staffIdParam];
-    if (req.user.staff_id && targetStaffId && String(req.user.staff_id) === String(targetStaffId)) {
-      return next();
+      const targetStaffId = req.params[staffIdParam] || req.body[staffIdParam] || req.query[staffIdParam];
+      if (!targetStaffId) {
+        return res.status(403).json({ error: 'Permission denied: You are only authorized to view and manage your own employee record.' });
+      }
+      if (req.user.staff_id && String(req.user.staff_id) === String(targetStaffId)) {
+        return next();
+      }
+
+      // Resolve duplicate staff IDs / stale users.staff_id via matching PF number or staff identity
+      const normPf = (v: any) => String(v || '').trim().toLowerCase().replace(/^0+/, '');
+      let targetStaff = await get('SELECT id, pf_no, name FROM staff WHERE id = ?', [targetStaffId]);
+      if (!targetStaff) {
+        targetStaff = await get(
+          'SELECT staff_id as id, pf_no, staff_name as name FROM staff_roster_assignments WHERE staff_id = ? ORDER BY id DESC LIMIT 1',
+          [targetStaffId]
+        );
+      }
+      if (targetStaff) {
+        const userPf = normPf(req.user.username || req.user.pf_no);
+        const targetPf = normPf(targetStaff.pf_no);
+        if (userPf && targetPf && userPf === targetPf) {
+          req.user.staff_id = targetStaff.id;
+          return next();
+        }
+        if (req.user.staff_id) {
+          const userStaff = await get('SELECT id, pf_no, name FROM staff WHERE id = ?', [req.user.staff_id]);
+          if (userStaff) {
+            const uPf = normPf(userStaff.pf_no);
+            if (
+              (uPf && targetPf && uPf === targetPf) ||
+              (userStaff.name && targetStaff.name && String(userStaff.name).trim().toUpperCase() === String(targetStaff.name).trim().toUpperCase())
+            ) {
+              return next();
+            }
+          }
+        }
+      }
+
+      return res.status(403).json({ error: 'Permission denied: You are only authorized to view and manage your own employee record.' });
+    } catch (err: any) {
+      return res.status(500).json({ error: 'Authorization check failed: ' + err.message });
     }
-    return res.status(403).json({ error: 'Permission denied: You are only authorized to view and manage your own employee record.' });
   };
 }
 
@@ -2651,17 +2690,35 @@ app.post('/api/auth/login', async (req, res) => {
 
     // If not found in users table, check if username matches staff.pf_no
     let staffMember = null;
+    const pfPlaceholders = pfCandidates.map(() => 'LOWER(TRIM(pf_no)) = ?').join(' OR ');
+    const preferredStaffByPf = pfCandidates.length > 0 ? await get(
+      `SELECT id, name, pf_no, designation, category_id, pin_hash, COALESCE(active, 1) as active FROM staff 
+       WHERE (${pfPlaceholders}) AND name NOT LIKE '%VACANT%' 
+       ORDER BY COALESCE(active, 1) DESC, (CASE WHEN pin_hash IS NOT NULL THEN 0 ELSE 1 END), id ASC LIMIT 1`,
+      pfCandidates
+    ) : null;
+
     if (user && user.staff_id) {
-      staffMember = await get('SELECT id, name, pf_no, designation, category_id, pin_hash FROM staff WHERE id = ?', [user.staff_id]);
+      const existingStaffRow = await get('SELECT id, name, pf_no, designation, category_id, pin_hash, COALESCE(active, 1) as active FROM staff WHERE id = ?', [user.staff_id]);
+      if (existingStaffRow && Number(existingStaffRow.active) !== 0) {
+        staffMember = existingStaffRow;
+      }
     }
     if (!staffMember) {
-      const pfPlaceholders = pfCandidates.map(() => 'LOWER(TRIM(pf_no)) = ?').join(' OR ');
-      staffMember = await get(
-        `SELECT id, name, pf_no, designation, category_id, pin_hash FROM staff 
-         WHERE (${pfPlaceholders}) AND name NOT LIKE '%VACANT%' 
-         ORDER BY (CASE WHEN pin_hash IS NOT NULL THEN 0 ELSE 1 END), id ASC LIMIT 1`,
+      staffMember = preferredStaffByPf;
+    } else if (preferredStaffByPf && String(preferredStaffByPf.id) !== String(staffMember.id)) {
+      // Repair stale/duplicate users.staff_id when an active roster-linked staff row exists for the same PF number
+      const activeRosterRow = await get(
+        `SELECT s.id, s.name, s.pf_no, s.designation, s.category_id, s.pin_hash
+         FROM staff s
+         WHERE (${pfPlaceholders}) AND COALESCE(s.active, 1) = 1 AND s.name NOT LIKE '%VACANT%'
+         ORDER BY (CASE WHEN s.id IN (SELECT DISTINCT staff_id FROM staff_roster_assignments) THEN 0 ELSE 1 END), s.id ASC
+         LIMIT 1`,
         pfCandidates
       );
+      if (activeRosterRow) {
+        staffMember = activeRosterRow;
+      }
     }
 
     // Fallback: If not yet in staff table, check master division seniority list
@@ -2797,6 +2854,14 @@ app.post('/api/auth/login', async (req, res) => {
         error: 'Your account registration was not approved or has been suspended.',
         status: 'REJECTED'
       });
+    }
+
+    // Keep users.staff_id aligned with resolved staffMember so Employee saves never fail with 403
+    if (user && staffMember && String(user.staff_id || '') !== String(staffMember.id) && (user.role || '').toLowerCase() !== 'admin') {
+      user.staff_id = staffMember.id;
+      try {
+        await run('UPDATE users SET staff_id = ? WHERE id = ?', [staffMember.id, user.id]);
+      } catch (e) {}
     }
 
     // Issue JWT Token for approved user (includes staff_id)
@@ -3189,8 +3254,8 @@ app.get('/api/seniority-list', async (req, res) => {
     }
     if (q && q.trim()) {
       const term = `%${q.trim()}%`;
-      sql += ' AND (name LIKE ? OR designation LIKE ? OR working_designation LIKE ? OR pf_number LIKE ? OR contact_number LIKE ? OR cug_number LIKE ? OR email LIKE ? OR CAST(sl_no AS TEXT) LIKE ?)';
-      params.push(term, term, term, term, term, term, term, term);
+      sql += ' AND (name LIKE ? OR designation LIKE ? OR working_designation LIKE ? OR pf_number LIKE ? OR hrms_id LIKE ? OR contact_number LIKE ? OR cug_number LIKE ? OR email LIKE ? OR depot LIKE ? OR working_station LIKE ? OR actually_working_depot LIKE ? OR pay_level LIKE ? OR pay_grade LIKE ? OR CAST(sl_no AS TEXT) LIKE ?)';
+      params.push(term, term, term, term, term, term, term, term, term, term, term, term, term, term);
     }
     if (sort === 'hierarchy') {
       sql += ' ORDER BY hierarchy_tier ASC, desg_rank ASC, sl_no ASC';
@@ -3238,7 +3303,16 @@ app.post('/api/seniority-list', requireAdmin, async (req, res) => {
     cug_number,
     contact_number,
     pf_number,
-    email
+    email,
+    hrms_id,
+    depot,
+    working_station,
+    joining_date_depot,
+    actually_working_depot,
+    pay_level,
+    pay_grade,
+    basic_pay,
+    gross_amount
   } = req.body;
 
   if (!name || !name.trim()) {
@@ -3277,8 +3351,10 @@ app.post('/api/seniority-list', requireAdmin, async (req, res) => {
     }
 
     await run(
-      `INSERT INTO seniority_list (sl_no, name, designation, working_designation, cug_number, contact_number, pf_number, email, hierarchy_tier)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO seniority_list (
+        sl_no, name, designation, working_designation, cug_number, contact_number, pf_number, email, hierarchy_tier,
+        hrms_id, depot, working_station, joining_date_depot, actually_working_depot, pay_level, pay_grade, basic_pay, gross_amount
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         targetSlNo,
         cleanName,
@@ -3286,9 +3362,18 @@ app.post('/api/seniority-list', requireAdmin, async (req, res) => {
         workingDesg,
         cug_number?.trim() || null,
         contact_number?.trim() || null,
-        pf_number?.trim() || null,
+        pf_number?.trim() ? pf_number.trim().toUpperCase() : null,
         email?.trim() || null,
-        tier
+        tier,
+        hrms_id?.trim() ? hrms_id.trim().toUpperCase() : null,
+        depot?.trim() || null,
+        working_station?.trim() || null,
+        joining_date_depot?.trim() || null,
+        actually_working_depot?.trim() || null,
+        pay_level?.trim() || null,
+        pay_grade?.trim() || null,
+        basic_pay?.trim() || null,
+        gross_amount?.trim() || null
       ]
     );
 
@@ -3313,7 +3398,25 @@ app.post('/api/seniority-list', requireAdmin, async (req, res) => {
 // ============================================================================
 app.put('/api/seniority-list/:id', requireAdmin, async (req, res) => {
   const { id } = req.params;
-  const { sl_no, name, designation, working_designation, cug_number, contact_number, pf_number, email } = req.body;
+  const {
+    sl_no,
+    name,
+    designation,
+    working_designation,
+    cug_number,
+    contact_number,
+    pf_number,
+    email,
+    hrms_id,
+    depot,
+    working_station,
+    joining_date_depot,
+    actually_working_depot,
+    pay_level,
+    pay_grade,
+    basic_pay,
+    gross_amount
+  } = req.body;
   try {
     const existing = await get("SELECT * FROM seniority_list WHERE id = ? OR sl_no = ?", [id, id]);
     if (!existing) {
@@ -3351,6 +3454,16 @@ app.put('/api/seniority-list/:id', requireAdmin, async (req, res) => {
       }
     }
 
+    const optTrim = (val: any, existingVal: any, upper = false) => {
+      if (val === undefined) return existingVal;
+      const trimmed = val ? String(val).trim() : '';
+      if (!trimmed) return null;
+      return upper ? trimmed.toUpperCase() : trimmed;
+    };
+
+    const nextPf = optTrim(pf_number, existing.pf_number, true);
+    const nextHrms = optTrim(hrms_id, existing.hrms_id, true);
+
     await run(
       `UPDATE seniority_list 
        SET sl_no = ?,
@@ -3361,7 +3474,16 @@ app.put('/api/seniority-list/:id', requireAdmin, async (req, res) => {
            cug_number = ?,
            contact_number = ?,
            pf_number = ?,
-           email = ?
+           email = ?,
+           hrms_id = ?,
+           depot = ?,
+           working_station = ?,
+           joining_date_depot = ?,
+           actually_working_depot = ?,
+           pay_level = ?,
+           pay_grade = ?,
+           basic_pay = ?,
+           gross_amount = ?
        WHERE id = ?`,
       [
         newSlNo,
@@ -3371,15 +3493,28 @@ app.put('/api/seniority-list/:id', requireAdmin, async (req, res) => {
         newTier,
         cug_number !== undefined ? (cug_number ? cug_number.trim() : null) : existing.cug_number,
         contact_number !== undefined ? (contact_number ? contact_number.trim() : null) : existing.contact_number,
-        pf_number !== undefined ? (pf_number ? pf_number.trim() : null) : existing.pf_number,
+        nextPf,
         email !== undefined ? (email ? email.trim() : null) : existing.email,
+        nextHrms,
+        optTrim(depot, existing.depot),
+        optTrim(working_station, existing.working_station),
+        optTrim(joining_date_depot, existing.joining_date_depot),
+        optTrim(actually_working_depot, existing.actually_working_depot),
+        optTrim(pay_level, existing.pay_level),
+        optTrim(pay_grade, existing.pay_grade),
+        optTrim(basic_pay, existing.basic_pay),
+        optTrim(gross_amount, existing.gross_amount),
         existing.id
       ]
     );
 
-    // Sync with staff directory if matching pf_number or name exists
+    // Sync with staff directory & auth PF tables if matching pf_number exists
     try {
-      const targetPf = (pf_number || existing.pf_number)?.trim();
+      const oldPf = existing.pf_number ? String(existing.pf_number).trim() : '';
+      if (oldPf && nextPf && oldPf.toUpperCase() !== nextPf.toUpperCase()) {
+        await syncCorrectedPfAcrossTables({ run, get }, oldPf, nextPf);
+      }
+      const targetPf = nextPf || oldPf;
       if (targetPf) {
         await run(
           `UPDATE staff 
@@ -3387,9 +3522,10 @@ app.put('/api/seniority-list/:id', requireAdmin, async (req, res) => {
                designation = COALESCE(?, designation),
                seniority_no = COALESCE(?, seniority_no),
                contact_number = COALESCE(?, contact_number),
-               cug_number = COALESCE(?, cug_number)
+               cug_number = COALESCE(?, cug_number),
+               hrms_id = COALESCE(?, hrms_id)
            WHERE pf_no = ?`,
-          [newName, newDesg, newSlNo, contact_number, cug_number, targetPf]
+          [newName, newDesg, newSlNo, contact_number, cug_number, nextHrms, targetPf]
         );
       }
     } catch (e: any) {
@@ -9361,7 +9497,8 @@ async function syncDutyChangeAcrossAllModules(db: any, staffId: any, date: any, 
 
   // 1. Sync Muster Records
   if (isLeave) {
-    const code = (leaveCode || 'LEAVE').toUpperCase() === 'SICK' ? 'SICK' : (leaveCode || 'CL').toUpperCase();
+    const rawCode = (leaveCode || 'CL').toUpperCase();
+    const code = rawCode === 'SICK' ? 'SICK' : (rawCode === 'ABSENT' ? 'O' : rawCode);
     await run(
       `INSERT INTO muster_records (staff_id, date, code, remarks, updated_by, updated_at)
        VALUES (?, ?, ?, ?, 'Admin', CURRENT_TIMESTAMP)
@@ -9401,7 +9538,8 @@ async function syncDutyChangeAcrossAllModules(db: any, staffId: any, date: any, 
   // 2. Sync LR Sheet Records if staff is LR (category_id = 4)
   if (staff.category_id === 4) {
     if (isLeave) {
-      const lrCode = (leaveCode || 'L').toUpperCase() === 'SICK' ? 'S' : (leaveCode || 'L').toUpperCase();
+      const rawLr = (leaveCode || 'L').toUpperCase();
+      const lrCode = rawLr === 'SICK' ? 'S' : (rawLr === 'ABSENT' ? 'O' : rawLr);
       await syncLRSheetRecord(staffId, date, lrCode, remarks || lrCode, 'Universal Sync');
     } else if (isRest) {
       await syncLRSheetRecord(staffId, date, 'R', remarks || 'Rest Day', 'Universal Sync');
@@ -10239,42 +10377,99 @@ app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
 
     const standardItems = [
       {
-        id: 'duty_rest',
-        type: 'REST',
-        category_name: 'Rest',
-        label: '🛌 Weekly Rest / Off',
-        search_key: 'rest off weekly'
-      },
-      {
-        id: 'duty_available',
-        type: 'AVAILABLE',
-        category_name: 'Available',
-        label: '🏢 Available at HQ (Spare GNT)',
-        search_key: 'available spare hq gnt'
-      },
-      {
         id: 'duty_cl',
         type: 'LEAVE',
         leave_type: 'CL',
         category_name: 'Leave',
         label: '📝 Casual Leave (CL)',
-        search_key: 'cl casual leave'
+        search_key: 'cl casual leave off'
       },
       {
         id: 'duty_lap',
         type: 'LEAVE',
         leave_type: 'LAP',
         category_name: 'Leave',
-        label: '📝 Leave on Average Pay (LAP)',
-        search_key: 'lap leave average pay'
+        label: '🏖️ Leave on Average Pay (LAP)',
+        search_key: 'lap leave average pay earned'
+      },
+      {
+        id: 'duty_lhap',
+        type: 'LEAVE',
+        leave_type: 'LHAP',
+        category_name: 'Leave',
+        label: '📄 Leave on Half Average Pay (LHAP)',
+        search_key: 'lhap half average pay commuted medical leave'
       },
       {
         id: 'duty_sick',
-        type: 'LEAVE',
+        type: 'SICK',
         leave_type: 'SICK',
+        category_name: 'Sick / Medical',
+        label: '🏥 Sick Leave / Medical (SICK)',
+        search_key: 'sick medical leave hospital doctor pmc'
+      },
+      {
+        id: 'duty_ccl',
+        type: 'LEAVE',
+        leave_type: 'CCL',
         category_name: 'Leave',
-        label: '🏥 Sick Leave (SICK)',
-        search_key: 'sick medical leave'
+        label: '👶 Child Care Leave (CCL)',
+        search_key: 'ccl child care leave'
+      },
+      {
+        id: 'duty_scl',
+        type: 'LEAVE',
+        leave_type: 'SCL',
+        category_name: 'Leave',
+        label: '🎗️ Special Casual Leave (SCL)',
+        search_key: 'scl special casual leave'
+      },
+      {
+        id: 'duty_nh',
+        type: 'LEAVE',
+        leave_type: 'NH',
+        category_name: 'Holiday',
+        label: '🇮🇳 National Holiday (NH)',
+        search_key: 'nh national holiday leave'
+      },
+      {
+        id: 'duty_cr',
+        type: 'CR',
+        leave_type: 'CR',
+        category_name: 'Compensatory Rest',
+        label: '💤 Compensatory Rest (CR)',
+        search_key: 'cr compensatory rest off'
+      },
+      {
+        id: 'duty_rest',
+        type: 'REST',
+        leave_type: 'REST',
+        category_name: 'Rest',
+        label: '🛌 Weekly Rest / Off (R)',
+        search_key: 'rest off weekly r'
+      },
+      {
+        id: 'duty_available',
+        type: 'AVAILABLE',
+        category_name: 'Available / Spare',
+        label: '🏢 Available at HQ (Spare GNT)',
+        search_key: 'available spare hq gnt standby avl'
+      },
+      {
+        id: 'duty_od',
+        type: 'OD',
+        leave_type: 'OD',
+        category_name: 'Official Duty',
+        label: '📋 Official / Other Duty (OD — Training / HQ / Checking)',
+        search_key: 'od official other duty training hq checking office platform squad'
+      },
+      {
+        id: 'duty_absent',
+        type: 'ABSENT',
+        leave_type: 'ABSENT',
+        category_name: 'Absent',
+        label: '❌ Absent / Not Worked (O)',
+        search_key: 'absent o not worked'
       }
     ];
 
@@ -10305,7 +10500,9 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     date,
     duty_type,
     train_no,
+    train_out,
     return_train_no,
+    train_return,
     link_number,
     category_id,
     leave_type,
@@ -10339,8 +10536,8 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     let targetLink: number | null = null;
     let linkStatus = 'DUTY';
     let targetCatId = category_id ? parseInt(category_id, 10) : (staff.category_id === 1 ? 1 : 2);
-    let finalTrainOut: string | null = train_no ? String(train_no).trim() : null;
-    let finalTrainReturn: string | null = return_train_no ? String(return_train_no).trim() : null;
+    let finalTrainOut: string | null = (train_no || train_out) ? String(train_no || train_out).trim() : null;
+    let finalTrainReturn: string | null = (return_train_no || train_return) ? String(return_train_no || train_return).trim() : null;
     let dutyLabel: string | null = null;
     let isExtra = 0;
     let extraTrainNo: string | null = null;
@@ -10348,15 +10545,19 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     let syncDetails: any = {};
     let bookingReason = '';
 
-    if (duty_type === 'REST') {
+    const normDutyType = String(duty_type).trim().toUpperCase();
+    const normLeaveParam = leave_type ? String(leave_type).trim().toUpperCase() : '';
+
+    if (normDutyType === 'REST') {
       targetLink = null;
       linkStatus = 'REST';
+      effectiveLeaveType = 'REST';
       finalTrainOut = null;
       finalTrainReturn = null;
       dutyLabel = 'REST';
       bookingReason = remarks || 'Assigned Rest Day';
       syncDetails = { isRest: true, remarks: bookingReason };
-    } else if (duty_type === 'AVAILABLE') {
+    } else if (normDutyType === 'AVAILABLE') {
       targetLink = null;
       linkStatus = 'AVAILABLE_FOR_BOOKING';
       finalTrainOut = null;
@@ -10364,24 +10565,60 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       dutyLabel = 'SPARE (HQ)';
       bookingReason = remarks || 'Available for Duty at HQ (Spare)';
       syncDetails = { isAvailable: true, remarks: bookingReason };
-    } else if (duty_type === 'LEAVE') {
+    } else if (normDutyType === 'SICK' || (normDutyType === 'LEAVE' && normLeaveParam === 'SICK')) {
+      targetLink = null;
+      linkStatus = 'SICK';
+      effectiveLeaveType = 'SICK';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'SICK';
+      bookingReason = remarks || 'Reported Sick / Medical Leave';
+      syncDetails = { isLeave: true, leaveCode: 'SICK', remarks: bookingReason };
+    } else if (normDutyType === 'CR' || (normDutyType === 'LEAVE' && normLeaveParam === 'CR')) {
+      targetLink = null;
+      linkStatus = 'CR';
+      effectiveLeaveType = 'CR';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'CR';
+      bookingReason = remarks || 'Compensatory Rest (CR)';
+      syncDetails = { isLeave: true, leaveCode: 'CR', remarks: bookingReason };
+    } else if (normDutyType === 'ABSENT' || (normDutyType === 'LEAVE' && (normLeaveParam === 'ABSENT' || normLeaveParam === 'O'))) {
+      targetLink = null;
+      linkStatus = 'ABSENT';
+      effectiveLeaveType = 'ABSENT';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'ABSENT';
+      bookingReason = remarks || 'Marked Absent (Muster O)';
+      syncDetails = { isLeave: true, leaveCode: 'O', remarks: bookingReason };
+    } else if (normDutyType === 'OD' || (normDutyType === 'LEAVE' && normLeaveParam === 'OD')) {
       targetLink = null;
       linkStatus = 'LEAVE';
-      effectiveLeaveType = (leave_type || 'CL').toUpperCase();
+      effectiveLeaveType = 'OD';
+      finalTrainOut = null;
+      finalTrainReturn = null;
+      dutyLabel = 'OD (Official / Other Duty)';
+      bookingReason = remarks || 'Official / Other Duty (OD)';
+      syncDetails = { isLeave: true, leaveCode: 'OD', remarks: bookingReason };
+    } else if (normDutyType === 'LEAVE') {
+      targetLink = null;
+      linkStatus = 'LEAVE';
+      effectiveLeaveType = normLeaveParam || 'CL';
       finalTrainOut = null;
       finalTrainReturn = null;
       dutyLabel = `LEAVE [${effectiveLeaveType}]`;
       bookingReason = remarks || `Leave [${effectiveLeaveType}]`;
       syncDetails = { isLeave: true, leaveCode: effectiveLeaveType, remarks: bookingReason };
-    } else if (duty_type === 'NON_DAILY') {
+    } else if (normDutyType === 'NON_DAILY') {
       targetLink = null;
       linkStatus = 'EXTRA_CREW';
       isExtra = 1;
-      extraTrainNo = finalTrainOut;
+      extraTrainNo = finalTrainOut ? (finalTrainReturn ? `${finalTrainOut} / ${finalTrainReturn}` : finalTrainOut) : null;
       dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : 'Non-Daily Train';
       bookingReason = remarks || `Worked Non-Daily Train ${dutyLabel}`;
-      syncDetails = { targetTrain: finalTrainOut, remarks: bookingReason };
-    } else if (duty_type === 'REGULAR_LINK') {
+      syncDetails = { targetTrain: extraTrainNo || finalTrainOut, remarks: bookingReason };
+    } else if (normDutyType === 'REGULAR_LINK') {
       targetLink = link_number ? parseInt(link_number, 10) : null;
       linkStatus = 'CHANGED_LINK';
       dutyLabel = finalTrainOut ? (finalTrainOut + (finalTrainReturn ? ` / ${finalTrainReturn}` : '')) : (targetLink ? `Link #${targetLink}` : 'Duty');
@@ -10442,7 +10679,17 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, date, syncDetails);
 
     // Audit log
-    const logAction = duty_type === 'REST' ? 'REST' : (duty_type === 'LEAVE' ? 'STAFF_LEAVE' : 'DUTY_CHANGE');
+    const logAction = normDutyType === 'REST'
+      ? 'REST'
+      : normDutyType === 'SICK'
+      ? 'STAFF_SICK'
+      : normDutyType === 'CR'
+      ? 'STAFF_CR'
+      : normDutyType === 'ABSENT'
+      ? 'STAFF_ABSENT'
+      : (normDutyType === 'LEAVE' || normDutyType === 'OD')
+      ? 'STAFF_LEAVE'
+      : 'DUTY_CHANGE';
     const logDesc = `Updated duty for ${staff.name} on ${date} to ${dutyLabel || bookingReason} - ${editorSuffix}`;
     const undoData = {
       action: logAction,
@@ -11412,7 +11659,7 @@ app.get('/api/leave-requests', async (req, res) => {
 //   • Auto-Syncs To   : audit_logs
 //   • Summary         : Submits a new leave application (`PENDING` status) into `leave_requests`.
 // ============================================================================
-app.post('/api/leave-requests', async (req, res) => {
+app.post('/api/leave-requests', authenticateToken, requireAdminOrSelfStaff('staff_id'), async (req, res) => {
   const { staff_id, date, from_date, to_date, type, swap_staff_id, reason } = req.body;
   const fromDate = from_date || date;
   const toDate = to_date || fromDate;
@@ -12006,7 +12253,7 @@ app.get('/api/roster', async (req, res) => {
                 overrideReason = remarks || `Daily Duty: Train ${code}`;
               }
             }
-          } else if (muster && ['CL', 'CCL', 'SCL', 'LAP', 'LHAP', 'SICK', 'CR', 'R', 'O', 'NH', 'OD'].includes(musterCode) && !(musterCode === 'R' && hasActiveOverrideDuty)) {
+          } else if (muster && ['CL', 'CCL', 'SCL', 'LAP', 'LHAP', 'SICK', 'CR', 'R', 'O', 'NH', 'OD'].includes(musterCode) && !(hasActiveOverrideDuty || (directOv && (['SHIFTED', 'CHANGED_LINK', 'EXTRA_CREW', 'SUBSTITUTE', 'UTILISED_ADVANCE', 'AVAILABLE_FOR_BOOKING'].includes(directOv.status) || directOv.train_out || directOv.duty_label)))) {
             isOverridden = true;
             linkNum = null;
             lastAssignedLink = null;
@@ -12070,11 +12317,12 @@ app.get('/api/roster', async (req, res) => {
               lastAssignedLink = linkNum;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
-            } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no || directOv.status === 'SHIFTED') {
+            } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no || directOv.status === 'SHIFTED' || directOv.train_out || directOv.duty_label) {
               status = directOv.status === 'SHIFTED' ? 'SHIFTED' : 'EXTRA_CREW';
               linkNum = null;
               lastAssignedLink = null;
-              const trainStr = directOv.extra_train_no || directOv.shifted_place || directOv.reason || 'EXTRA';
+              const fallbackTrainText = directOv.train_out ? (directOv.train_return ? `${directOv.train_out} / ${directOv.train_return}` : directOv.train_out) : directOv.duty_label;
+              const trainStr = directOv.extra_train_no || directOv.shifted_place || fallbackTrainText || directOv.reason || 'EXTRA';
               const ndMatch = getMultiDayNonDailyMatch(trainStr);
               if (ndMatch) {
                 if (ndMatch.isReturn || directOv.shifted_place === 'NON_DAILY_RETURN') {
@@ -12493,8 +12741,19 @@ app.get('/api/roster', async (req, res) => {
           // ==========================================
           // REGULAR CATEGORIES (Category 1, 2, 3)
           // ==========================================
-          // 1. Direct connection to Muster Chart attendance
-          if (muster && ['CL', 'CCL', 'SCL', 'LAP', 'LHAP', 'SICK', 'CR', 'R', 'O', 'NH', 'OD'].includes(musterCode)) {
+          const hasExplicitDutyOverride = Boolean(
+            (directOv && (
+              ['SHIFTED', 'CHANGED_LINK', 'EXTRA_CREW', 'SUBSTITUTE', 'UTILISED_ADVANCE', 'AVAILABLE_FOR_BOOKING'].includes(directOv.status) ||
+              directOv.extra_train_no ||
+              directOv.train_out ||
+              directOv.duty_label ||
+              (directOv.overridden_link_number !== null && directOv.overridden_link_number !== undefined && !['LEAVE', 'SICK', 'CR', 'REST', 'ABSENT'].includes(directOv.status))
+            )) ||
+            (subOv && subOv.status !== 'AVAILABLE_FOR_BOOKING')
+          );
+
+          // 1. Direct connection to Muster Chart attendance (unless an explicit duty override supersedes R/CR/etc.)
+          if (muster && ['CL', 'CCL', 'SCL', 'LAP', 'LHAP', 'SICK', 'CR', 'R', 'O', 'NH', 'OD'].includes(musterCode) && !hasExplicitDutyOverride) {
             isOverridden = true;
             linkNum = null;
             lastAssignedLink = null;
@@ -12546,11 +12805,12 @@ app.get('/api/roster', async (req, res) => {
               lastAssignedLink = linkNum;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
-            } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no) {
-              status = 'DUTY';
+            } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no || directOv.train_out || directOv.duty_label) {
+              status = directOv.status === 'CHANGED_LINK' ? 'CHANGED_LINK' : 'DUTY';
               linkNum = null;
               lastAssignedLink = null;
-              const trainStr = directOv.extra_train_no || directOv.reason || 'EXTRA';
+              const fallbackTrainText = directOv.train_out ? (directOv.train_return ? `${directOv.train_out}/${directOv.train_return}` : directOv.train_out) : directOv.duty_label;
+              const trainStr = directOv.extra_train_no || fallbackTrainText || directOv.reason || 'EXTRA';
               const ndMatch = getMultiDayNonDailyMatch(trainStr);
               if (ndMatch) {
                 customTrainNo = `${ndMatch.outTrain}/${ndMatch.returnTrain}`;
@@ -12566,7 +12826,7 @@ app.get('/api/roster', async (req, res) => {
                   pairNo: `${ndMatch.outTrain}/${ndMatch.returnTrain}`
                 };
               } else {
-                const rawTr = String(directOv.extra_train_no || 'EXTRA').trim();
+                const rawTr = String(directOv.extra_train_no || fallbackTrainText || 'EXTRA').trim();
                 const primaryTr = rawTr.split('/')[0].trim();
                 const ndt = nonDailyTrains.find(n => String(n.train_number).includes(primaryTr) || primaryTr.includes(String(n.train_number)));
                 const matchedLink = !ndt ? allLinks.find(l =>

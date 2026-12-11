@@ -120,8 +120,10 @@ export function StaffRecentDutiesView({ staffId, staffName, targetDate, authToke
     }
     setLoading(true);
     setError(null);
+    const token = authToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '');
     fetch(`/api/staff/${staffId}/recent-duties?date=${targetDate}&limit=5`, {
-      headers: authToken ? { 'Authorization': `Bearer ${authToken}` } : {}
+      cache: 'no-store',
+      headers: token ? { 'Authorization': `Bearer ${token}` } : {}
     })
       .then(res => {
         if (!res.ok) throw new Error('Failed to load recent duties');

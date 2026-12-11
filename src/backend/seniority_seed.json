@@ -8,7 +8,16 @@
     "pf": "24609272641",
     "email": "mvpcti@gmail.com",
     "desg_rank": 1,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "HHSQST",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01.04.2026",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 2,
@@ -19,7 +28,16 @@
     "pf": "24609921540",
     "email": "chandrikavalaparla@gmail.com",
     "desg_rank": 2,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "1/6/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "78800",
+    "gross_amount": "189144"
   },
   {
     "sl_no": 3,
@@ -30,7 +48,16 @@
     "pf": "24609273846",
     "email": "brkreddy804@gmail.com",
     "desg_rank": 3,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 4,
@@ -52,7 +79,16 @@
     "pf": "24105581102",
     "email": "srinu9490708141@gmail.com",
     "desg_rank": 5,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "72100",
+    "gross_amount": "176483"
   },
   {
     "sl_no": 6,
@@ -63,7 +99,16 @@
     "pf": "24603967967",
     "email": "prathapparre@gmail.com",
     "desg_rank": 6,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "XUWRWO",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01.04.2026",
+    "actually_working_depot": "LOBBY/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "74300",
+    "gross_amount": "124831"
   },
   {
     "sl_no": 7,
@@ -85,7 +130,16 @@
     "pf": "24609276830",
     "email": "ramanaiahkatta75@gmail.com",
     "desg_rank": 8,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "TBZJKN",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "04-04-2026",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "74300",
+    "gross_amount": "185903"
   },
   {
     "sl_no": 9,
@@ -96,7 +150,16 @@
     "pf": "246IG050296",
     "email": "prakasarao2003@gmail.com",
     "desg_rank": 9,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 10,
@@ -118,7 +181,16 @@
     "pf": "24609928054",
     "email": "pavanraghavi@gmail.com",
     "desg_rank": 11,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "UMLBJC",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "12.07.2026",
+    "actually_working_depot": "STN/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "70000",
+    "gross_amount": "171157"
   },
   {
     "sl_no": 12,
@@ -129,7 +201,16 @@
     "pf": "24609927920",
     "email": "vanreddy4599@gmail.com",
     "desg_rank": 12,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "NNYQUM",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "66000",
+    "gross_amount": "153865"
   },
   {
     "sl_no": 13,
@@ -140,7 +221,16 @@
     "pf": "24609928704",
     "email": "saipola1@gmail.com",
     "desg_rank": 13,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "YJAPST",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01.12.2024",
+    "actually_working_depot": "Sr DCM/OFFICE",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "70000",
+    "gross_amount": "150134"
   },
   {
     "sl_no": 14,
@@ -151,7 +241,16 @@
     "pf": "24607323475",
     "email": "vaish2005vish@gmail.com",
     "desg_rank": 14,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "TTRUYI",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "68000",
+    "gross_amount": "170587"
   },
   {
     "sl_no": 15,
@@ -162,7 +261,16 @@
     "pf": "24609929630",
     "email": "alikhan.1576@gmail.com",
     "desg_rank": 15,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "NGIEYH",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01.04.2026",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "8",
+    "pay_grade": "4800",
+    "basic_pay": "68000",
+    "gross_amount": "173813"
   },
   {
     "sl_no": 16,
@@ -184,7 +292,16 @@
     "pf": "24609930188",
     "email": "alwaysursreddy@gmail.com",
     "desg_rank": 17,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "DRJYSB",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "66000",
+    "gross_amount": "170714"
   },
   {
     "sl_no": 18,
@@ -195,7 +312,16 @@
     "pf": "24609927918",
     "email": "nagalingappasugali@gmail.com",
     "desg_rank": 18,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 19,
@@ -228,7 +354,16 @@
     "pf": "2461K080062",
     "email": "lingabathini123@gmail.com",
     "desg_rank": 21,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 22,
@@ -261,7 +396,16 @@
     "pf": "24604350017",
     "email": "kesavamumevala@gmail.com",
     "desg_rank": 24,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "OMOXGO",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "21.06.2021",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "62200",
+    "gross_amount": "121066"
   },
   {
     "sl_no": 25,
@@ -272,7 +416,16 @@
     "pf": "24602350087",
     "email": "venkatakhi999@gmail.com",
     "desg_rank": 25,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 26,
@@ -283,7 +436,16 @@
     "pf": "24605571637",
     "email": "munigondasrinivasulu@gmail.com",
     "desg_rank": 26,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 27,
@@ -291,10 +453,19 @@
     "desg": "CTI",
     "cug": "9121272685",
     "contact": "9246486995",
-    "pf": "2461K080072",
+    "pf": "246IK080072",
     "email": "balanagu@yahoo.in",
     "desg_rank": 27,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "AXZSWK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "04-01-25",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "53600",
+    "gross_amount": "143212"
   },
   {
     "sl_no": 28,
@@ -302,10 +473,19 @@
     "desg": "CTI",
     "cug": "9121272686",
     "contact": "8341803884",
-    "pf": "2461K080054",
+    "pf": "246IK080054",
     "email": "dasaradhi3078@gmail.com",
     "desg_rank": 28,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "PYMGQC",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "04-01-25",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "53600",
+    "gross_amount": "149505"
   },
   {
     "sl_no": 29,
@@ -313,10 +493,19 @@
     "desg": "CTI",
     "cug": "9121272687",
     "contact": "7675014959",
-    "pf": "2461K080077",
+    "pf": "246IK080077",
     "email": "mnaganand89@gmail.com",
     "desg_rank": 29,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "AUXPM5205C",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "25/12/25",
+    "actually_working_depot": "SQUAD/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "52000",
+    "gross_amount": "148981"
   },
   {
     "sl_no": 30,
@@ -327,7 +516,16 @@
     "pf": "246FZ070093",
     "email": "mohanreddy4mguntur@gmail.com",
     "desg_rank": 30,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "NGUBSM",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "52000",
+    "gross_amount": "126863"
   },
   {
     "sl_no": 31,
@@ -338,7 +536,16 @@
     "pf": "24600769378",
     "email": "medicharlanageshwararao@gmail.com",
     "desg_rank": 31,
-    "tier": 1
+    "tier": 1,
+    "hrms_id": "TMIOYZ",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "68000",
+    "gross_amount": "170562"
   },
   {
     "sl_no": 32,
@@ -349,7 +556,16 @@
     "pf": "2461Z080078",
     "email": "bangaraiahrosta19814@gmail.com",
     "desg_rank": 1,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 33,
@@ -404,7 +620,16 @@
     "pf": "24605586770",
     "email": "krishnamohankrish16@gmail.com",
     "desg_rank": 6,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "SLMRDO",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "52000",
+    "gross_amount": "121741"
   },
   {
     "sl_no": 38,
@@ -415,7 +640,16 @@
     "pf": "24609889577",
     "email": "rameshababuch01184@gmail.com",
     "desg_rank": 7,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 39,
@@ -426,7 +660,16 @@
     "pf": "24609689606",
     "email": "vipparlaumadevi@gmail.com",
     "desg_rank": 8,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 40,
@@ -445,10 +688,19 @@
     "desg": "TTI",
     "cug": "9121272700",
     "contact": "9949972368",
-    "pf": "2461J110060",
+    "pf": "246IJ110060",
     "email": "saleemsk.scr@gmail.com",
     "desg_rank": 10,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "JGMRGY",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "50500",
+    "gross_amount": "119544"
   },
   {
     "sl_no": 42,
@@ -470,7 +722,16 @@
     "pf": "2461J110112",
     "email": "nareshrockz64@gmail.com",
     "desg_rank": 12,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 44,
@@ -489,10 +750,19 @@
     "desg": "TTI",
     "cug": "9121272708",
     "contact": "8125524195",
-    "pf": "2461J110162",
+    "pf": "246IJ110162",
     "email": "khasimrocks1988@gmail.com",
     "desg_rank": 14,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "BTRPTZ",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "02-04-2018",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "7",
+    "pay_grade": "4600",
+    "basic_pay": "50500",
+    "gross_amount": "119540"
   },
   {
     "sl_no": 46,
@@ -503,7 +773,16 @@
     "pf": "2461J110090",
     "email": "sivakumarimunupalli@gmail.com",
     "desg_rank": 15,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 47,
@@ -522,10 +801,19 @@
     "desg": "TTI",
     "cug": "9121272715",
     "contact": "8143717962",
-    "pf": "2461J120120",
+    "pf": "246IJ120120",
     "email": "rnadhu.Sunnyrly1234@gmail.com",
     "desg_rank": 17,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "SQIAIE",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "46200",
+    "gross_amount": "113070"
   },
   {
     "sl_no": 49,
@@ -547,7 +835,16 @@
     "pf": "246IA040021",
     "email": "nswarnababu20@gmail.com",
     "desg_rank": 19,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "GDGLQZ",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "46200",
+    "gross_amount": "131026"
   },
   {
     "sl_no": 51,
@@ -555,10 +852,19 @@
     "desg": "TTI",
     "cug": "9121272718",
     "contact": "9704160353",
-    "pf": "2461J120156",
+    "pf": "246IJ120156",
     "email": "jvk9063@gmail.com",
     "desg_rank": 20,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "REWTSG",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "46200",
+    "gross_amount": "119613"
   },
   {
     "sl_no": 52,
@@ -566,10 +872,19 @@
     "desg": "TTI",
     "cug": "9121272719",
     "contact": "9908055048",
-    "pf": "2461J080293",
+    "pf": "246IJ080293",
     "email": "uramakrishna77@gmail.com",
     "desg_rank": 21,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "RIFJFE",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "46200",
+    "gross_amount": "120306"
   },
   {
     "sl_no": 53,
@@ -580,7 +895,16 @@
     "pf": "246ZZ050183",
     "email": "pvsrao86@gmail.com",
     "desg_rank": 22,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "FZIQLP",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "44900",
+    "gross_amount": null
   },
   {
     "sl_no": 54,
@@ -621,10 +945,19 @@
     "desg": "TTI",
     "cug": "9121272672",
     "contact": "9032446388",
-    "pf": "24511140803",
+    "pf": "245II140803",
     "email": "sriharsha.bsc@gmail.com",
     "desg_rank": 26,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "44900",
+    "gross_amount": "124202"
   },
   {
     "sl_no": 58,
@@ -668,7 +1001,16 @@
     "pf": "2461J080038",
     "email": "karimullashaik101988@gmail.com",
     "desg_rank": 30,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 62,
@@ -676,10 +1018,19 @@
     "desg": "TTI",
     "cug": "9121272656",
     "contact": "9182989699",
-    "pf": "24511140870",
+    "pf": "245II140870",
     "email": "swarnas1987@gmail.com",
     "desg_rank": 31,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "NXRESF",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "44900",
+    "gross_amount": "131092"
   },
   {
     "sl_no": 63,
@@ -701,7 +1052,16 @@
     "pf": "2461J050044",
     "email": "chakravarthi.lrs@gmail.com",
     "desg_rank": 33,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 65,
@@ -723,7 +1083,16 @@
     "pf": "2461J150002",
     "email": "tumbeti@gmail.com",
     "desg_rank": 35,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "43600",
+    "gross_amount": "104840"
   },
   {
     "sl_no": 67,
@@ -734,7 +1103,16 @@
     "pf": "2461J150018",
     "email": "rkbellam502@gmail.com",
     "desg_rank": 36,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 68,
@@ -742,10 +1120,19 @@
     "desg": "TTI",
     "cug": "9121272736",
     "contact": "6309002333",
-    "pf": "2461J150004",
+    "pf": "246IJ150004",
     "email": "bobbypre.bobby267@gmail.com",
     "desg_rank": 37,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "WEEEZD",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01/07/2020",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "99115"
   },
   {
     "sl_no": 69,
@@ -753,10 +1140,19 @@
     "desg": "TTI",
     "cug": "9121272737",
     "contact": "9676283289",
-    "pf": "2461J150005",
+    "pf": "246IJ150005",
     "email": "sankar.bhavani3@gmail.com",
     "desg_rank": 38,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "ZXLHBG",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01/07/2020",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "119965"
   },
   {
     "sl_no": 70,
@@ -764,10 +1160,19 @@
     "desg": "TTI",
     "cug": "9121272728",
     "contact": "9912149452",
-    "pf": "24511150328",
+    "pf": "245II150328",
     "email": "venkinetinti328@gmail.com",
     "desg_rank": 39,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "NWGJMB",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "10/05/2025",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "43600",
+    "gross_amount": null
   },
   {
     "sl_no": 71,
@@ -775,10 +1180,19 @@
     "desg": "TTI",
     "cug": "9121272739",
     "contact": "9493143829",
-    "pf": "2461J150006",
+    "pf": "246IJ150006",
     "email": "srikanth2c829@gmail.com",
     "desg_rank": 40,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "FOKKWD",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "123713"
   },
   {
     "sl_no": 72,
@@ -797,10 +1211,19 @@
     "desg": "TTI",
     "cug": "9121272744",
     "contact": "9492980712",
-    "pf": "2461J150011",
+    "pf": "246IJ150011",
     "email": "kejiabuttula@gmail.com",
     "desg_rank": 42,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "CXPHAU",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "121102"
   },
   {
     "sl_no": 74,
@@ -808,10 +1231,19 @@
     "desg": "TTI",
     "cug": "9121272626",
     "contact": "8121036910",
-    "pf": "24511140782",
+    "pf": "245II140782",
     "email": "pbalakrishna.36@gmail.com",
     "desg_rank": 43,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "TWNSCK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "80343"
   },
   {
     "sl_no": 75,
@@ -822,7 +1254,16 @@
     "pf": "2461J150051",
     "email": "rlysuresh.b8989@gmail.com",
     "desg_rank": 44,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 76,
@@ -830,10 +1271,19 @@
     "desg": "TTI",
     "cug": "9121272714",
     "contact": "8099080034",
-    "pf": "2421E130864",
+    "pf": "242IE130864",
     "email": "sureshgymnast.kakarla@gmail.com",
     "desg_rank": 45,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "BNPPHX",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "42300",
+    "gross_amount": "82600"
   },
   {
     "sl_no": 77,
@@ -855,7 +1305,16 @@
     "pf": "2461J150055",
     "email": "rajurailway98@gmail.com",
     "desg_rank": 47,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 79,
@@ -866,7 +1325,16 @@
     "pf": "15661500057",
     "email": "gurugubellivarada123@gmail.com",
     "desg_rank": 48,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "MKSPKO",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "41000",
+    "gross_amount": "120795"
   },
   {
     "sl_no": 80,
@@ -885,10 +1353,19 @@
     "desg": "TTI",
     "cug": "9121272741",
     "contact": "9000180347",
-    "pf": "2421E150032",
+    "pf": "242IE150032",
     "email": "raviprasu347@gmail.com",
     "desg_rank": 50,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "DZDAMF",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01-01-2020",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "39900",
+    "gross_amount": "98460"
   },
   {
     "sl_no": 82,
@@ -907,10 +1384,19 @@
     "desg": "TTI",
     "cug": "9121272752",
     "contact": "7659809867",
-    "pf": "2461J150331",
+    "pf": "246IJ150331",
     "email": "vanilkumar578@gmail.com",
     "desg_rank": 52,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "KEGQWH",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "39900",
+    "gross_amount": "109667"
   },
   {
     "sl_no": 84,
@@ -921,7 +1407,16 @@
     "pf": "2461G070184",
     "email": "venkireddyavula@gmail.com",
     "desg_rank": 53,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 85,
@@ -929,10 +1424,19 @@
     "desg": "TTI",
     "cug": "--",
     "contact": "8142815815",
-    "pf": "24211110456",
+    "pf": "242II110456",
     "email": "",
     "desg_rank": 54,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "NNCZZD",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "39900",
+    "gross_amount": "114441"
   },
   {
     "sl_no": 86,
@@ -940,10 +1444,19 @@
     "desg": "TTI",
     "cug": "9121272768",
     "contact": "9441788212",
-    "pf": "2461J160037",
+    "pf": "246IJ160037",
     "email": "karnakotireddy@gmail.com",
     "desg_rank": 55,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "LMJKKE",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "39900",
+    "gross_amount": "90794"
   },
   {
     "sl_no": 87,
@@ -954,7 +1467,16 @@
     "pf": "2461J040010",
     "email": "kornelubabu86@gmail.com",
     "desg_rank": 56,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 88,
@@ -962,10 +1484,19 @@
     "desg": "TTI",
     "cug": "9121272766",
     "contact": "9885301719",
-    "pf": "2461J160039",
+    "pf": "246IJ160039",
     "email": "balumuri.pavan@gmail.com",
     "desg_rank": 57,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "YSUGBH",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "06-06-2017",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "38700",
+    "gross_amount": "108501"
   },
   {
     "sl_no": 89,
@@ -976,7 +1507,16 @@
     "pf": "24602050031",
     "email": "santhoshkumarjha903@gmail.com",
     "desg_rank": 58,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "JCFJNX",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "39900",
+    "gross_amount": "111350"
   },
   {
     "sl_no": 90,
@@ -984,10 +1524,19 @@
     "desg": "TTI",
     "cug": "9121272767",
     "contact": "8985295651",
-    "pf": "2461J160038",
+    "pf": "246IJ160038",
     "email": "naralaravichandrareddy@gmail.com",
     "desg_rank": 59,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "JDTBPK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01-06-2024",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "38700",
+    "gross_amount": "112690"
   },
   {
     "sl_no": 91,
@@ -1009,7 +1558,16 @@
     "pf": "2461J080246",
     "email": "marripudisuresh78@gmail.com",
     "desg_rank": 61,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 93,
@@ -1017,10 +1575,19 @@
     "desg": "TTI",
     "cug": "9121272757",
     "contact": "8179467267",
-    "pf": "24511160455",
+    "pf": "245II160455",
     "email": "venkat.medam0@gmail.com",
     "desg_rank": 62,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "WOYBGU",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "37600",
+    "gross_amount": "112472"
   },
   {
     "sl_no": 94,
@@ -1053,7 +1620,16 @@
     "pf": "2461J140081",
     "email": "muralikrishnamgt@gmail.com",
     "desg_rank": 65,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 97,
@@ -1061,10 +1637,19 @@
     "desg": "TTI",
     "cug": "9121272770",
     "contact": "9490175918",
-    "pf": "2461J160042",
+    "pf": "246IJ160042",
     "email": "mastandkd@gmail.com",
     "desg_rank": 66,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "DSTKTL",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "37600",
+    "gross_amount": null
   },
   {
     "sl_no": 98,
@@ -1072,10 +1657,19 @@
     "desg": "TTI",
     "cug": "9121272773",
     "contact": "7095957804",
-    "pf": "24511140779",
+    "pf": "245II140779",
     "email": "bvsreddy665@gmail.com",
     "desg_rank": 67,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "TNNJSP",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "37600",
+    "gross_amount": "100194"
   },
   {
     "sl_no": 99,
@@ -1086,7 +1680,16 @@
     "pf": "24129800650",
     "email": "orugantianil06@gmail.com",
     "desg_rank": 68,
-    "tier": 2
+    "tier": 2,
+    "hrms_id": "CCGEOX",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "37600",
+    "gross_amount": "115333"
   },
   {
     "sl_no": 100,
@@ -1094,10 +1697,19 @@
     "desg": "SRTE",
     "cug": "9121272750",
     "contact": "7095248005",
-    "pf": "2461J120118",
+    "pf": "246IJ120118",
     "email": "syedshaheda73@gmail.com",
     "desg_rank": 1,
-    "tier": 3
+    "tier": 3,
+    "hrms_id": "PKCCPM",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "35400",
+    "gross_amount": "91654"
   },
   {
     "sl_no": 101,
@@ -1105,10 +1717,19 @@
     "desg": "SRTE",
     "cug": "9121139102",
     "contact": "8341274172",
-    "pf": "2461J140052",
+    "pf": "246IJ140052",
     "email": "durgaraokrly@gmail.com",
     "desg_rank": 2,
-    "tier": 3
+    "tier": 3,
+    "hrms_id": "WRXOZM",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "6",
+    "pay_grade": "4200",
+    "basic_pay": "35400",
+    "gross_amount": "80000"
   },
   {
     "sl_no": 102,
@@ -1152,7 +1773,16 @@
     "pf": "2461K120074",
     "email": "skandaharisamvrutha@gmail.com",
     "desg_rank": 1,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 106,
@@ -1163,7 +1793,16 @@
     "pf": "2461J050065",
     "email": "sivaparyathikotla456@gmail.com",
     "desg_rank": 2,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 107,
@@ -1171,10 +1810,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272681",
     "contact": "7702559974",
-    "pf": "2461J060009",
+    "pf": "246IJ060009",
     "email": "venkata.ramanamm246@gmail.com",
     "desg_rank": 3,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "WXMAUX",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "37000",
+    "gross_amount": "84434"
   },
   {
     "sl_no": 108,
@@ -1182,10 +1830,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272764",
     "contact": "8019533649",
-    "pf": "2461J140064",
+    "pf": "246IJ140064",
     "email": "achantagowthamkrishna@gmail.com",
     "desg_rank": 4,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "MKIQKC",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": "87466"
   },
   {
     "sl_no": 109,
@@ -1196,7 +1853,16 @@
     "pf": "2421J130095",
     "email": "kishankumar.nama@gmail.com",
     "desg_rank": 5,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 110,
@@ -1207,7 +1873,16 @@
     "pf": "24629801136",
     "email": "naagesh764@gmail.com",
     "desg_rank": 6,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "QNNSOX",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": null
   },
   {
     "sl_no": 111,
@@ -1218,7 +1893,16 @@
     "pf": "24629801128",
     "email": "kushwanth.kshatri1@gmail.com",
     "desg_rank": 7,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "MIGLTQ",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "24/04/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": "71115"
   },
   {
     "sl_no": 112,
@@ -1229,7 +1913,16 @@
     "pf": "24629801173",
     "email": "balajojilupputholla2013@gmail.com",
     "desg_rank": 8,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "YIZGFC",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "24/04/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "30100",
+    "gross_amount": "80315"
   },
   {
     "sl_no": 113,
@@ -1240,7 +1933,16 @@
     "pf": "24629801134",
     "email": "gopal.ram9573@gmail.com",
     "desg_rank": 9,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "WHPRBS",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "24/04/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": "87638"
   },
   {
     "sl_no": 114,
@@ -1251,7 +1953,16 @@
     "pf": "24629801131",
     "email": "kamepalligopi1@gmail.com",
     "desg_rank": 10,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 115,
@@ -1273,7 +1984,16 @@
     "pf": "24629801127",
     "email": "rakesh.mec9@gmail.com",
     "desg_rank": 12,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "DGIYLK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "24/04/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": null
   },
   {
     "sl_no": 117,
@@ -1284,7 +2004,16 @@
     "pf": "24629801138",
     "email": "shivanguguloth009@gmail.com",
     "desg_rank": 13,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 118,
@@ -1295,7 +2024,16 @@
     "pf": "24629801130",
     "email": "nagireddym111@gmail.com",
     "desg_rank": 14,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "ZPEAEK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "24/04/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": "82726"
   },
   {
     "sl_no": 119,
@@ -1306,7 +2044,16 @@
     "pf": "24629801139",
     "email": "bvenkatareddy106@gmail.com",
     "desg_rank": 15,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 120,
@@ -1317,7 +2064,16 @@
     "pf": "24629801270",
     "email": "anjimuvva560@gmail.com",
     "desg_rank": 16,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 121,
@@ -1325,10 +2081,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272621",
     "contact": "9247713223",
-    "pf": "2461J100092",
+    "pf": "246IJ100092",
     "email": "brahmanandarao1985@gmail.com",
     "desg_rank": 17,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "XAHFYP",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "34900",
+    "gross_amount": "75000"
   },
   {
     "sl_no": 122,
@@ -1339,7 +2104,16 @@
     "pf": "42429801728",
     "email": "nhtulasi@gmail.com",
     "desg_rank": 18,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 123,
@@ -1347,10 +2121,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272711",
     "contact": "8106043272",
-    "pf": "2461A140052",
+    "pf": "246IA140052",
     "email": "sharmasanjay7172@gmail.com",
     "desg_rank": 19,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "FKUEPS",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01/06/2020",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "38100",
+    "gross_amount": "103794"
   },
   {
     "sl_no": 124,
@@ -1358,10 +2141,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272627",
     "contact": "8426825340",
-    "pf": "2461J130586",
+    "pf": "246IJ130586",
     "email": "nm289981@gmail.com",
     "desg_rank": 20,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "OCELEA",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31900",
+    "gross_amount": "90555"
   },
   {
     "sl_no": 125,
@@ -1369,10 +2161,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272635",
     "contact": "9704232516",
-    "pf": "2461J140573",
+    "pf": "242IE140573",
     "email": "tejavathkantharao123@gmail.com",
     "desg_rank": 21,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "ZWLWIT",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "22/05/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "31000",
+    "gross_amount": "56978"
   },
   {
     "sl_no": 126,
@@ -1383,7 +2184,16 @@
     "pf": "2461J130765",
     "email": "bablurammeena660@gmail.com",
     "desg_rank": 22,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 127,
@@ -1394,7 +2204,16 @@
     "pf": "2461J130357",
     "email": "ankammarao5685@gmail.com",
     "desg_rank": 23,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 128,
@@ -1402,10 +2221,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272633",
     "contact": "9704359871",
-    "pf": "2461J160040",
+    "pf": "246IJ160040",
     "email": "ramareddym00@gmail.com",
     "desg_rank": 24,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "KXAMLH",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "16/05/2024",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "30100",
+    "gross_amount": "80315"
   },
   {
     "sl_no": 129,
@@ -1413,10 +2241,19 @@
     "desg": "Sr.CCTC",
     "cug": "9121272629",
     "contact": "9010136462",
-    "pf": "2461J150237",
+    "pf": "246IJ150237",
     "email": "veeranjaneyulu31@gmail.com",
     "desg_rank": 25,
-    "tier": 4
+    "tier": 4,
+    "hrms_id": "BKLHXT",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "22/05/2023",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "5",
+    "pay_grade": "2800",
+    "basic_pay": "30100",
+    "gross_amount": "73501"
   },
   {
     "sl_no": 130,
@@ -1424,10 +2261,19 @@
     "desg": "CCTC",
     "cug": "9121272619",
     "contact": "9032943441",
-    "pf": "2461J080039",
+    "pf": "246IJ080039",
     "email": "singamvenkatasivakumar@gmail.com",
     "desg_rank": 1,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": "WZYBZK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": "34000",
+    "gross_amount": "74000"
   },
   {
     "sl_no": 131,
@@ -1438,7 +2284,16 @@
     "pf": "24629801619",
     "email": "vsraor425@gmail.com",
     "desg_rank": 2,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": "BAILDK",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "01/01/24",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": "23800",
+    "gross_amount": "55600"
   },
   {
     "sl_no": 132,
@@ -1449,7 +2304,16 @@
     "pf": "24629801666",
     "email": "naganaikkorra@gmail.com",
     "desg_rank": 3,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 133,
@@ -1460,7 +2324,16 @@
     "pf": "24629801663",
     "email": "sbhanupratap224@gmail.com",
     "desg_rank": 4,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": "NEDYFJ",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "10/02/2024",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": "23800",
+    "gross_amount": "55600"
   },
   {
     "sl_no": 134,
@@ -1504,7 +2377,16 @@
     "pf": "24329803319",
     "email": "elnraopurnima@gmail.com",
     "desg_rank": 7,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": null,
+    "gross_amount": null
   },
   {
     "sl_no": 138,
@@ -1512,10 +2394,19 @@
     "desg": "CCTC",
     "cug": "9121272630",
     "contact": "9989822619",
-    "pf": "2461J140067",
+    "pf": "246IJ140067",
     "email": "saidanaikramavathu313@gmail.com",
     "desg_rank": 8,
-    "tier": 5
+    "tier": 5,
+    "hrms_id": null,
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": "15/5/24",
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": "29300",
+    "gross_amount": "80000"
   },
   {
     "sl_no": 139,
@@ -1527,5 +2418,25 @@
     "email": "bujjibabulocopilot@gmail.com",
     "desg_rank": 9,
     "tier": 5
+  },
+  {
+    "sl_no": 140,
+    "name": "K DANIAL",
+    "desg": "CCTC",
+    "cug": "--",
+    "contact": "6302625836",
+    "pf": "24629800245",
+    "email": "--",
+    "desg_rank": 10,
+    "tier": 5,
+    "hrms_id": "CGADTA",
+    "depot": "Amenities",
+    "working_station": "GNT",
+    "joining_date_depot": null,
+    "actually_working_depot": "AMENITIES/GNT",
+    "pay_level": "3",
+    "pay_grade": "2000",
+    "basic_pay": "26000",
+    "gross_amount": "52239"
   }
 ]

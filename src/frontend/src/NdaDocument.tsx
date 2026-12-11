@@ -242,7 +242,7 @@ export interface NdaDocumentProps {
 }
 
 export default function NdaDocument({
-  authToken,
+  authToken: propAuthToken,
   categories = [],
   selectedCatId,
   setSelectedCatId,
@@ -255,6 +255,7 @@ export default function NdaDocument({
   isEmployee = false,
   lockedStaffId
 }: NdaDocumentProps) {
+  const authToken = propAuthToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '') || '';
   const [staffList, setStaffList] = useState([]);
   const [internalStaffId, setInternalStaffId] = useState('');
   const [internalYear, setInternalYear] = useState('2026');

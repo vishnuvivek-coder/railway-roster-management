@@ -107,7 +107,7 @@ export interface DiaryDocumentProps {
 }
 
 export default function DiaryDocument({
-  authToken,
+  authToken: propAuthToken,
   categories = [],
   selectedCatId,
   setSelectedCatId,
@@ -120,6 +120,7 @@ export default function DiaryDocument({
   isEmployee = false,
   lockedStaffId
 }: DiaryDocumentProps) {
+  const authToken = propAuthToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '') || '';
   const [staffList, setStaffList] = useState([]);
   const [internalStaffId, setInternalStaffId] = useState('');
   const [internalYear, setInternalYear] = useState('2026');

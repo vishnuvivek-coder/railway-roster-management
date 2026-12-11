@@ -556,8 +556,14 @@ export async function generateDailySmsPreview(
   const sentMap = new Set(alreadySentRows.map((r: any) => Number(r.staff_id)));
 
   for (const duty of workingDuties) {
-    const rawPhone = duty.cug_number || duty.contact_number || null;
-    const formattedPhone = formatPhoneNumber(rawPhone);
+    const formattedCug = formatPhoneNumber(duty.cug_number);
+    const formattedContact = formatPhoneNumber(duty.contact_number);
+    const formattedPhone = formattedCug || formattedContact;
+    const rawPhone = formattedCug
+      ? duty.cug_number
+      : formattedContact
+      ? duty.contact_number
+      : (duty.cug_number || duty.contact_number || null);
     const primaryTrain = extractPrimaryTrainNo(duty.train_out || duty.train_numbers || duty.extra_train_no || duty.advance_train_no);
 
     const timing = await resolveTrainDepartureTiming(
@@ -697,7 +703,7 @@ export async function sendDailySmsBatch(
     simulatedCount,
     failedCount,
     skippedCount,
-    isSimulatedMode: !isAndroidGatewayConfigured(),
+    isSimulatedMode: !isTwilioConfigured() && !isAndroidGatewayConfigured(),
     records
   };
 }

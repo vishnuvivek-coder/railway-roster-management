@@ -21,6 +21,15 @@ export interface SeniorityEmployee {
   contact_number?: string;
   pf_number?: string;
   email?: string;
+  hrms_id?: string | null;
+  depot?: string | null;
+  working_station?: string | null;
+  joining_date_depot?: string | null;
+  actually_working_depot?: string | null;
+  pay_level?: string | null;
+  pay_grade?: string | null;
+  basic_pay?: string | null;
+  gross_amount?: string | null;
   [key: string]: any;
 }
 
@@ -49,6 +58,15 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
   const [formContact, setFormContact] = useState<string>('');
   const [formPf, setFormPf] = useState<string>('');
   const [formEmail, setFormEmail] = useState<string>('');
+  const [formHrmsId, setFormHrmsId] = useState<string>('');
+  const [formDepot, setFormDepot] = useState<string>('');
+  const [formWorkingStation, setFormWorkingStation] = useState<string>('');
+  const [formJoiningDateDepot, setFormJoiningDateDepot] = useState<string>('');
+  const [formActuallyWorkingDepot, setFormActuallyWorkingDepot] = useState<string>('');
+  const [formPayLevel, setFormPayLevel] = useState<string>('');
+  const [formPayGrade, setFormPayGrade] = useState<string>('');
+  const [formBasicPay, setFormBasicPay] = useState<string>('');
+  const [formGrossAmount, setFormGrossAmount] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -147,7 +165,16 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
         (item.cug_number && item.cug_number.toLowerCase().includes(q)) ||
         (item.contact_number && item.contact_number.toLowerCase().includes(q)) ||
         (item.pf_number && item.pf_number.toLowerCase().includes(q)) ||
-        (item.email && item.email.toLowerCase().includes(q))
+        (item.email && item.email.toLowerCase().includes(q)) ||
+        (item.hrms_id && item.hrms_id.toLowerCase().includes(q)) ||
+        (item.depot && item.depot.toLowerCase().includes(q)) ||
+        (item.working_station && item.working_station.toLowerCase().includes(q)) ||
+        (item.joining_date_depot && item.joining_date_depot.toLowerCase().includes(q)) ||
+        (item.actually_working_depot && item.actually_working_depot.toLowerCase().includes(q)) ||
+        (item.pay_level && item.pay_level.toLowerCase().includes(q)) ||
+        (item.pay_grade && item.pay_grade.toLowerCase().includes(q)) ||
+        (item.basic_pay && String(item.basic_pay).toLowerCase().includes(q)) ||
+        (item.gross_amount && String(item.gross_amount).toLowerCase().includes(q))
       );
     });
 
@@ -179,11 +206,11 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
   // Export CSV
   const handleExportCSV = () => {
     if (filteredList.length === 0) return;
-    let csv = 'Official Seniority Rank,Name of Employee,Designation,Rank in Designation,Designation Hierarchy Priority,CUG Number,Contact Number,PF Number,Email ID\n';
+    let csv = 'Official Seniority Rank,Name of Employee,Designation,Rank in Designation,Designation Hierarchy Priority,CUG Number,Contact Number,PF Number,Email ID,HRMS ID,Depot,Present Working Station,Joining Date at Present Depot,Actually Working Depot,Level,Pay Grade,Present Basic Pay,Total Gross Amount\n';
     filteredList.forEach((item) => {
       const rankInDesg = item.desg_rank != null ? item.desg_rank : (desgCounters.rankMap.get(item.sl_no) || '');
       const tier = item.hierarchy_tier || TIER_MAP[item.designation] || '';
-      csv += `"${item.sl_no}","${item.name || ''}","${item.designation || ''}","${item.designation} #${rankInDesg}","${tier}","${item.cug_number || ''}","${item.contact_number || ''}","${item.pf_number || ''}","${item.email || ''}"\n`;
+      csv += `"${item.sl_no}","${item.name || ''}","${item.designation || ''}","${item.designation} #${rankInDesg}","${tier}","${item.cug_number || ''}","${item.contact_number || ''}","${item.pf_number || ''}","${item.email || ''}","${item.hrms_id || ''}","${item.depot || ''}","${item.working_station || ''}","${item.joining_date_depot || ''}","${item.actually_working_depot || ''}","${item.pay_level || ''}","${item.pay_grade || ''}","${item.basic_pay || ''}","${item.gross_amount || ''}"\n`;
     });
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
@@ -223,6 +250,15 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
     setFormContact('');
     setFormPf('');
     setFormEmail('');
+    setFormHrmsId('');
+    setFormDepot('');
+    setFormWorkingStation('');
+    setFormJoiningDateDepot('');
+    setFormActuallyWorkingDepot('');
+    setFormPayLevel('');
+    setFormPayGrade('');
+    setFormBasicPay('');
+    setFormGrossAmount('');
     setModalError(null);
     setSelectedEmp(null);
     setModalMode('ADD');
@@ -238,6 +274,15 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
     setFormContact(emp.contact_number && emp.contact_number !== '--' ? emp.contact_number : '');
     setFormPf(emp.pf_number && emp.pf_number !== '--' ? emp.pf_number : '');
     setFormEmail(emp.email && emp.email !== '--' && emp.email !== '=' ? emp.email : '');
+    setFormHrmsId(emp.hrms_id ? String(emp.hrms_id) : '');
+    setFormDepot(emp.depot ? String(emp.depot) : '');
+    setFormWorkingStation(emp.working_station ? String(emp.working_station) : '');
+    setFormJoiningDateDepot(emp.joining_date_depot ? String(emp.joining_date_depot) : '');
+    setFormActuallyWorkingDepot(emp.actually_working_depot ? String(emp.actually_working_depot) : '');
+    setFormPayLevel(emp.pay_level ? String(emp.pay_level) : '');
+    setFormPayGrade(emp.pay_grade ? String(emp.pay_grade) : '');
+    setFormBasicPay(emp.basic_pay ? String(emp.basic_pay) : '');
+    setFormGrossAmount(emp.gross_amount ? String(emp.gross_amount) : '');
     setModalError(null);
     setSelectedEmp(emp);
     setModalMode('EDIT');
@@ -263,7 +308,16 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
       cug_number: formCug.trim() || '--',
       contact_number: formContact.trim() || '--',
       pf_number: formPf.trim() || '',
-      email: formEmail.trim() || '--'
+      email: formEmail.trim() || '--',
+      hrms_id: formHrmsId.trim().toUpperCase() || null,
+      depot: formDepot.trim() || null,
+      working_station: formWorkingStation.trim() || null,
+      joining_date_depot: formJoiningDateDepot.trim() || null,
+      actually_working_depot: formActuallyWorkingDepot.trim() || null,
+      pay_level: formPayLevel.trim() || null,
+      pay_grade: formPayGrade.trim() || null,
+      basic_pay: formBasicPay.trim() || null,
+      gross_amount: formGrossAmount.trim() || null
     };
 
     try {
@@ -592,7 +646,7 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
                 color: sortBy === 'sl_no' ? '#fff' : 'var(--color-text-secondary)'
               }}
             >
-              Sl No (1-139)
+              Sl No (1-{seniorityList.length || 140})
             </button>
           </div>
 
@@ -601,7 +655,7 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
             <input
               type="text"
               className="form-input"
-              placeholder="Search by name, rank, PF, CUG..."
+              placeholder="Search by name, rank, PF, HRMS, depot, CUG..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               style={{
@@ -661,7 +715,7 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
             boxShadow: '0 4px 20px rgba(0, 0, 0, 0.15)'
           }}
         >
-          <table className="roster-table seniority-table" style={{ width: '100%', minWidth: '980px', borderCollapse: 'collapse' }}>
+          <table className="roster-table seniority-table" style={{ width: '100%', minWidth: '1850px', borderCollapse: 'collapse' }}>
             <thead>
               <tr style={{ background: '#18181b' }}>
                 <th className="seniority-col-rank" style={{ width: '70px', textAlign: 'center', padding: '12px 6px' }}>
@@ -675,7 +729,16 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
                 <th style={{ width: '130px', textAlign: 'center', padding: '12px 8px' }}>CUG NUMBER</th>
                 <th style={{ width: '130px', textAlign: 'center', padding: '12px 8px' }}>CONTACT NUMBER</th>
                 <th style={{ width: '140px', textAlign: 'center', padding: '12px 8px' }}>PF NUMBER</th>
-                <th style={{ textAlign: 'left', padding: '12px 14px' }}>E-MAIL ID</th>
+                <th style={{ minWidth: '210px', textAlign: 'left', padding: '12px 14px' }}>E-MAIL ID</th>
+                <th style={{ width: '110px', textAlign: 'center', padding: '12px 8px' }}>HRMS ID</th>
+                <th style={{ width: '105px', textAlign: 'center', padding: '12px 8px' }}>DEPOT</th>
+                <th style={{ width: '110px', textAlign: 'center', padding: '12px 8px' }}>WORKING STN</th>
+                <th style={{ width: '125px', textAlign: 'center', padding: '12px 8px' }}>JOINING DATE</th>
+                <th style={{ width: '145px', textAlign: 'center', padding: '12px 8px' }}>ACTUALLY WORKING</th>
+                <th style={{ width: '75px', textAlign: 'center', padding: '12px 8px' }}>LEVEL</th>
+                <th style={{ width: '95px', textAlign: 'center', padding: '12px 8px' }}>PAY GRADE</th>
+                <th style={{ width: '110px', textAlign: 'right', padding: '12px 10px' }}>BASIC PAY</th>
+                <th style={{ width: '115px', textAlign: 'right', padding: '12px 10px' }}>GROSS AMT</th>
                 <th className="no-print" style={{ width: '130px', textAlign: 'center', padding: '12px 8px' }}>
                   ACTIONS
                 </th>
@@ -684,7 +747,7 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
             <tbody>
               {filteredList.length === 0 ? (
                 <tr>
-                  <td colSpan={9} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-secondary)' }}>
+                  <td colSpan={18} style={{ textAlign: 'center', padding: '40px', color: 'var(--color-text-secondary)' }}>
                     No employees match your search query: "<strong>{searchQuery}</strong>"
                   </td>
                 </tr>
@@ -827,6 +890,51 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
                         ) : (
                           <span style={{ color: 'var(--color-text-secondary)' }}>--</span>
                         )}
+                      </td>
+
+                      {/* HRMS ID */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontFamily: 'monospace', fontSize: '0.84rem', fontWeight: 700, color: emp.hrms_id ? '#c4b5fd' : 'var(--color-text-secondary)' }}>
+                        {emp.hrms_id || '--'}
+                      </td>
+
+                      {/* Depot */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.84rem', color: emp.depot ? '#e2e8f0' : 'var(--color-text-secondary)' }}>
+                        {emp.depot || '--'}
+                      </td>
+
+                      {/* Present Working Station */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.84rem', fontWeight: 600, color: emp.working_station ? '#e2e8f0' : 'var(--color-text-secondary)' }}>
+                        {emp.working_station || '--'}
+                      </td>
+
+                      {/* Joining Date at Present Depot */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.82rem', fontVariantNumeric: 'tabular-nums', color: emp.joining_date_depot ? '#94a3b8' : 'var(--color-text-secondary)' }}>
+                        {emp.joining_date_depot || '--'}
+                      </td>
+
+                      {/* Actually Working Depot / Location */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.82rem', fontWeight: 600, color: emp.actually_working_depot ? (String(emp.actually_working_depot).includes('AMENITIES') ? '#6ee7b7' : '#fcd34d') : 'var(--color-text-secondary)' }}>
+                        {emp.actually_working_depot || '--'}
+                      </td>
+
+                      {/* Pay Level */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.84rem', fontWeight: 700, color: emp.pay_level ? '#93c5fd' : 'var(--color-text-secondary)' }}>
+                        {emp.pay_level ? `L${emp.pay_level}` : '--'}
+                      </td>
+
+                      {/* Pay Grade */}
+                      <td style={{ textAlign: 'center', padding: '10px 8px', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', color: emp.pay_grade ? '#e2e8f0' : 'var(--color-text-secondary)' }}>
+                        {emp.pay_grade || '--'}
+                      </td>
+
+                      {/* Present Basic Pay */}
+                      <td style={{ textAlign: 'right', padding: '10px 10px', fontSize: '0.84rem', fontVariantNumeric: 'tabular-nums', color: emp.basic_pay ? '#f8fafc' : 'var(--color-text-secondary)' }}>
+                        {emp.basic_pay || '--'}
+                      </td>
+
+                      {/* Total Gross Amount */}
+                      <td style={{ textAlign: 'right', padding: '10px 10px', fontSize: '0.84rem', fontWeight: 700, fontVariantNumeric: 'tabular-nums', color: emp.gross_amount ? '#34d399' : 'var(--color-text-secondary)' }}>
+                        {emp.gross_amount || '--'}
                       </td>
 
                       {/* Actions */}
@@ -1086,10 +1194,10 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
                   </small>
                 </div>
 
-                {/* PF Number / HRMS ID */}
+                {/* PF Number */}
                 <div>
                   <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: '6px', color: 'var(--color-text-secondary)' }}>
-                    PF Number / HRMS ID
+                    PF Number
                   </label>
                   <input
                     type="text"
@@ -1154,7 +1262,7 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
               </div>
 
               {/* Email Address */}
-              <div style={{ marginBottom: '24px' }}>
+              <div style={{ marginBottom: '18px' }}>
                 <label style={{ display: 'block', fontSize: '0.82rem', fontWeight: 700, marginBottom: '6px', color: 'var(--color-text-secondary)' }}>
                   Email Address
                 </label>
@@ -1171,6 +1279,127 @@ export default function SeniorityList({ API_BASE = '/api', authToken, isAdmin }:
                     fontSize: '0.9rem'
                   }}
                 />
+              </div>
+
+              {/* Additional Service & Pay Details */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '12px', marginBottom: '24px' }}>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    HRMS ID
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formHrmsId}
+                    onChange={(e) => setFormHrmsId(e.target.value.toUpperCase())}
+                    placeholder="e.g. TTRUYI"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Depot
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formDepot}
+                    onChange={(e) => setFormDepot(e.target.value)}
+                    placeholder="e.g. Amenities"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Working Station
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formWorkingStation}
+                    onChange={(e) => setFormWorkingStation(e.target.value)}
+                    placeholder="e.g. GNT"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Joining Date (Depot)
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formJoiningDateDepot}
+                    onChange={(e) => setFormJoiningDateDepot(e.target.value)}
+                    placeholder="e.g. 01/04/2026"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div style={{ gridColumn: 'span 2' }}>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Actually Working Depot / Location
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formActuallyWorkingDepot}
+                    onChange={(e) => setFormActuallyWorkingDepot(e.target.value)}
+                    placeholder="e.g. AMENITIES/GNT"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Pay Level
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formPayLevel}
+                    onChange={(e) => setFormPayLevel(e.target.value)}
+                    placeholder="e.g. 8"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Pay Grade
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formPayGrade}
+                    onChange={(e) => setFormPayGrade(e.target.value)}
+                    placeholder="e.g. 4800"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Present Basic Pay
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formBasicPay}
+                    onChange={(e) => setFormBasicPay(e.target.value)}
+                    placeholder="e.g. 68000"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
+                <div>
+                  <label style={{ display: 'block', fontSize: '0.78rem', fontWeight: 700, marginBottom: '4px', color: 'var(--color-text-secondary)' }}>
+                    Total Gross Amount
+                  </label>
+                  <input
+                    type="text"
+                    className="form-input"
+                    value={formGrossAmount}
+                    onChange={(e) => setFormGrossAmount(e.target.value)}
+                    placeholder="e.g. 170587"
+                    style={{ width: '100%', background: 'rgba(255, 255, 255, 0.04)', borderRadius: '8px', fontSize: '0.85rem' }}
+                  />
+                </div>
               </div>
 
               {/* Footer Action Buttons */}

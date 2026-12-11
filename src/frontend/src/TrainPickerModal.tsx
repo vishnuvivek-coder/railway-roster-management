@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 
 export interface TrainPickerItem {
   id: string;
-  type: 'REGULAR_LINK' | 'NON_DAILY' | 'REST' | 'AVAILABLE' | 'LEAVE' | 'CUSTOM_TRAIN';
+  type: 'REGULAR_LINK' | 'NON_DAILY' | 'REST' | 'AVAILABLE' | 'LEAVE' | 'SICK' | 'CR' | 'OD' | 'ABSENT' | 'CUSTOM_TRAIN';
   category_id?: number | null;
   category_name?: string;
   link_number?: number | null;
@@ -36,23 +36,41 @@ export interface TrainPickerModalProps {
 }
 
 const DEFAULT_STANDARD_DUTIES: TrainPickerItem[] = [
-  { id: 'duty_rest', type: 'REST', category_name: 'Rest', label: '🛌 Weekly Rest / Off', search_key: 'rest off weekly' },
-  { id: 'duty_available', type: 'AVAILABLE', category_name: 'Available', label: '🏢 Available at HQ (Spare GNT)', search_key: 'available spare hq gnt' },
-  { id: 'duty_cl', type: 'LEAVE', leave_type: 'CL', category_name: 'Leave', label: '📝 Casual Leave (CL)', search_key: 'cl casual leave' },
-  { id: 'duty_lap', type: 'LEAVE', leave_type: 'LAP', category_name: 'Leave', label: '📝 Leave on Average Pay (LAP)', search_key: 'lap leave average pay' },
-  { id: 'duty_sick', type: 'LEAVE', leave_type: 'SICK', category_name: 'Leave', label: '🏥 Sick Leave (SICK)', search_key: 'sick medical leave' }
+  { id: 'duty_cl', type: 'LEAVE', leave_type: 'CL', category_name: 'Leave', label: '📝 Casual Leave (CL)', search_key: 'cl casual leave off' },
+  { id: 'duty_lap', type: 'LEAVE', leave_type: 'LAP', category_name: 'Leave', label: '🏖️ Leave on Average Pay (LAP)', search_key: 'lap leave average pay earned' },
+  { id: 'duty_lhap', type: 'LEAVE', leave_type: 'LHAP', category_name: 'Leave', label: '📄 Leave on Half Average Pay (LHAP)', search_key: 'lhap half average pay commuted medical leave' },
+  { id: 'duty_sick', type: 'SICK', leave_type: 'SICK', category_name: 'Sick / Medical', label: '🏥 Sick Leave / Medical (SICK)', search_key: 'sick medical leave hospital doctor pmc' },
+  { id: 'duty_ccl', type: 'LEAVE', leave_type: 'CCL', category_name: 'Leave', label: '👶 Child Care Leave (CCL)', search_key: 'ccl child care leave' },
+  { id: 'duty_scl', type: 'LEAVE', leave_type: 'SCL', category_name: 'Leave', label: '🎗️ Special Casual Leave (SCL)', search_key: 'scl special casual leave' },
+  { id: 'duty_nh', type: 'LEAVE', leave_type: 'NH', category_name: 'Holiday', label: '🇮🇳 National Holiday (NH)', search_key: 'nh national holiday leave' },
+  { id: 'duty_cr', type: 'CR', leave_type: 'CR', category_name: 'Compensatory Rest', label: '💤 Compensatory Rest (CR)', search_key: 'cr compensatory rest off' },
+  { id: 'duty_rest', type: 'REST', leave_type: 'REST', category_name: 'Rest', label: '🛌 Weekly Rest / Off (R)', search_key: 'rest off weekly r' },
+  { id: 'duty_available', type: 'AVAILABLE', category_name: 'Available / Spare', label: '🏢 Available at HQ (Spare GNT)', search_key: 'available spare hq gnt standby avl' },
+  { id: 'duty_od', type: 'OD', leave_type: 'OD', category_name: 'Official Duty', label: '📋 Official / Other Duty (OD — Training / HQ / Checking)', search_key: 'od official other duty training hq checking office platform squad' },
+  { id: 'duty_absent', type: 'ABSENT', leave_type: 'ABSENT', category_name: 'Absent', label: '❌ Absent / Not Worked (O)', search_key: 'absent o not worked' }
 ];
+
+const STANDARD_STATUS_META: Record<string, { border: string; bg: string; color: string; shortCode: string; subtitle: string }> = {
+  LEAVE: { border: 'rgba(245, 158, 11, 0.35)', bg: 'rgba(245, 158, 11, 0.08)', color: '#fbbf24', shortCode: 'LEAVE', subtitle: 'Sanctioned Leave • Syncs Muster Roll (No TA Claimed)' },
+  SICK: { border: 'rgba(239, 68, 68, 0.38)', bg: 'rgba(239, 68, 68, 0.08)', color: '#f87171', shortCode: 'SICK', subtitle: 'Sick / Medical Leave • Syncs Muster: SICK (No TA Claimed)' },
+  CR: { border: 'rgba(139, 92, 246, 0.38)', bg: 'rgba(139, 92, 246, 0.08)', color: '#a78bfa', shortCode: 'CR', subtitle: 'Compensatory Rest • Syncs Muster: CR (No TA Claimed)' },
+  REST: { border: 'rgba(16, 185, 129, 0.35)', bg: 'rgba(16, 185, 129, 0.08)', color: '#34d399', shortCode: 'REST', subtitle: 'Weekly Rest / Off • Syncs Muster: R (No TA Claimed)' },
+  AVAILABLE: { border: 'rgba(56, 189, 248, 0.35)', bg: 'rgba(56, 189, 248, 0.08)', color: '#38bdf8', shortCode: 'SPARE', subtitle: 'Available at HQ (GNT) • Ready for Booking (Muster: P)' },
+  OD: { border: 'rgba(20, 184, 166, 0.38)', bg: 'rgba(20, 184, 166, 0.08)', color: '#2dd4bf', shortCode: 'OD', subtitle: 'Official / Other Duty • Training, HQ Checking or Office Duty' },
+  ABSENT: { border: 'rgba(244, 63, 94, 0.38)', bg: 'rgba(244, 63, 94, 0.08)', color: '#fb7185', shortCode: 'ABSENT', subtitle: 'Absent / Not Worked • Syncs Muster: O (No TA Claimed)' }
+};
 
 // Global in-memory cache so trains are fetched eagerly and available instantly
 let cachedTrainData: { regular_links: TrainPickerItem[]; non_daily_trains: TrainPickerItem[]; standard_duties: TrainPickerItem[] } | null = null;
 let trainDataFetchPromise: Promise<any> | null = null;
 
-const prefetchTrains = () => {
+const prefetchTrains = (explicitToken?: string) => {
   if (typeof window === 'undefined') return;
   if (cachedTrainData || trainDataFetchPromise) return;
-  const token = localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '';
+  const token = explicitToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '';
+  if (!token) return;
   trainDataFetchPromise = fetch('/api/trains/searchable-list', {
-    headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+    headers: { 'Authorization': `Bearer ${token}` }
   })
     .then(r => r.ok ? r.json() : null)
     .then(data => {
@@ -62,10 +80,15 @@ const prefetchTrains = () => {
           non_daily_trains: data.non_daily_trains || [],
           standard_duties: (data.standard_duties && data.standard_duties.length > 0) ? data.standard_duties : DEFAULT_STANDARD_DUTIES
         };
+        return cachedTrainData;
       }
-      return cachedTrainData;
+      trainDataFetchPromise = null;
+      return null;
     })
-    .catch(() => null);
+    .catch(() => {
+      trainDataFetchPromise = null;
+      return null;
+    });
 };
 
 // Start eager prefetch on module import
@@ -113,6 +136,7 @@ export default function TrainPickerModal({
     if (!isOpen) return;
     setErrorMsg('');
     setSelectedItem(null);
+    setCustomRemarks('');
     setSearchQuery('');
     setActiveCategory('ALL');
 
@@ -128,7 +152,7 @@ export default function TrainPickerModal({
     }
 
     if (!trainDataFetchPromise) {
-      prefetchTrains();
+      prefetchTrains(effectiveAuthToken);
     }
 
     if (trainDataFetchPromise) {
@@ -174,7 +198,10 @@ export default function TrainPickerModal({
     let pool: TrainPickerItem[] = [];
 
     if (activeCategory === 'ALL') {
-      pool = [...regularLinks, ...nonDailyTrains, ...standardDuties];
+      // Put standard leave/rest/status options first so searches like "cl", "leave", "rest" are never cut off by slice(0, 100)
+      pool = searchQuery.trim()
+        ? [...standardDuties, ...regularLinks, ...nonDailyTrains]
+        : [...regularLinks, ...nonDailyTrains];
     } else if (activeCategory === 'REGULAR') {
       pool = regularLinks;
     } else if (activeCategory === 'NON_DAILY') {
@@ -409,7 +436,7 @@ export default function TrainPickerModal({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by train number or station (e.g. 12734, 17262, 22882, TPTY, GNT, VSKP)..."
+              placeholder="Search by train, station, or leave/status (e.g. 12734, CL, LAP, SICK, CR, OD, REST, GNT)..."
               style={{
                 width: '100%',
                 padding: '10px 40px 10px 40px',
@@ -447,9 +474,9 @@ export default function TrainPickerModal({
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
             {[
               { id: 'ALL', label: '🌟 All Trains & Options' },
+              { id: 'STANDARDS', label: `📝 Leave / Rest / Status (${standardDuties.length})` },
               { id: 'REGULAR', label: `🚆 Regular Links (${regularLinks.length})` },
               { id: 'NON_DAILY', label: `⚡ Non-Daily (${nonDailyTrains.length})` },
-              { id: 'STANDARDS', label: '🛌 Rest / Leave / Spare' },
               { id: 'CUSTOM', label: '✏️ Custom Train No' }
             ].map((tab) => {
               const isActive = activeCategory === tab.id;
@@ -657,182 +684,274 @@ export default function TrainPickerModal({
               </div>
             </div>
           ) : (
-            /* Train Cards Grid */
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '8px' }}>
-              {filteredItems.slice(0, 100).map((item) => {
-                const isSelected = selectedItem?.id === item.id;
-                const isNonDaily = item.type === 'NON_DAILY';
-                const isRest = item.type === 'REST';
-                const isLeave = item.type === 'LEAVE';
-                const isAvailable = item.type === 'AVAILABLE';
-
-                let borderCol = 'rgba(255, 255, 255, 0.08)';
-                let bgCol = 'rgba(255, 255, 255, 0.02)';
-
-                if (isSelected) {
-                  borderCol = '#fbbf24';
-                  bgCol = 'rgba(212, 161, 92, 0.16)';
-                } else if (isRest) {
-                  borderCol = 'rgba(16, 185, 129, 0.3)';
-                } else if (isLeave) {
-                  borderCol = 'rgba(239, 68, 68, 0.3)';
-                } else if (isNonDaily) {
-                  borderCol = 'rgba(245, 158, 11, 0.3)';
-                }
-
-                return (
-                  <div
-                    key={item.id}
-                    onClick={() => setSelectedItem(item)}
-                    style={{
-                      border: `1.5px solid ${borderCol}`,
-                      background: bgCol,
-                      borderRadius: '10px',
-                      padding: '10px 14px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      flexDirection: 'column',
-                      gap: '4px',
-                      transition: 'all 0.15s ease',
-                      boxShadow: isSelected ? '0 0 15px rgba(212, 161, 92, 0.25)' : 'none'
-                    }}
-                  >
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                        <span
+            <>
+              {/* Quick Leave, Rest & Non-Train Status Section (always visible on All Trains & Options) */}
+              {activeCategory === 'ALL' && !searchQuery.trim() && standardDuties.length > 0 && (
+                <div
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.02)',
+                    border: '1px solid rgba(212, 161, 92, 0.3)',
+                    borderRadius: '12px',
+                    padding: '10px 12px',
+                    marginBottom: '4px'
+                  }}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                    <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '0.02em' }}>
+                      📝 Quick Leave, Rest &amp; Duty Status
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setActiveCategory('STANDARDS')}
+                      style={{
+                        background: 'transparent',
+                        border: 'none',
+                        color: '#38bdf8',
+                        fontSize: '0.74rem',
+                        fontWeight: 700,
+                        cursor: 'pointer'
+                      }}
+                    >
+                      View full descriptions ({standardDuties.length}) →
+                    </button>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '6px' }}>
+                    {standardDuties.map((item) => {
+                      const isSelected = selectedItem?.id === item.id;
+                      const meta = STANDARD_STATUS_META[item.type] || STANDARD_STATUS_META.LEAVE;
+                      const badgeCode = item.leave_type || meta.shortCode;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => setSelectedItem(item)}
                           style={{
-                            fontWeight: 800,
-                            fontSize: '0.98rem',
-                            color: isSelected ? '#fbbf24' : '#ffffff'
+                            textAlign: 'left',
+                            padding: '7px 10px',
+                            borderRadius: '8px',
+                            border: isSelected ? '1.5px solid #fbbf24' : `1px solid ${meta.border}`,
+                            background: isSelected ? 'rgba(212, 161, 92, 0.22)' : meta.bg,
+                            color: isSelected ? '#fbbf24' : '#e5e7eb',
+                            fontSize: '0.76rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: '6px',
+                            boxShadow: isSelected ? '0 0 12px rgba(212, 161, 92, 0.28)' : 'none'
                           }}
                         >
-                          {isRest
-                            ? '🛌 REST / OFF'
-                            : isAvailable
-                            ? '🏢 AVAILABLE (SPARE)'
-                            : isLeave
-                            ? `📝 ${item.label}`
-                            : `Tr. ${item.train_numbers || item.train_out || '---'}`}
-                        </span>
-                        {item.link_number && (
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {item.label}
+                          </span>
                           <span
                             style={{
-                              fontSize: '0.7rem',
+                              fontSize: '0.65rem',
                               fontWeight: 800,
-                              padding: '1px 6px',
+                              padding: '1px 5px',
                               borderRadius: '4px',
-                              background: item.category_id === 1 ? 'rgba(56, 189, 248, 0.18)' : 'rgba(168, 85, 247, 0.18)',
-                              color: item.category_id === 1 ? '#38bdf8' : '#c084fc',
-                              border: item.category_id === 1 ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid rgba(168, 85, 247, 0.4)'
+                              background: 'rgba(0, 0, 0, 0.35)',
+                              color: meta.color,
+                              flexShrink: 0
                             }}
                           >
-                            {item.category_id === 1 ? 'COR' : 'SL'} #{item.link_number}
+                            {badgeCode}
                           </span>
-                        )}
-                        {isNonDaily && (
-                          <span
-                            style={{
-                              fontSize: '0.68rem',
-                              fontWeight: 800,
-                              padding: '1px 6px',
-                              borderRadius: '4px',
-                              background: item.total_days === 3 ? 'rgba(236, 72, 153, 0.2)' : 'rgba(245, 158, 11, 0.2)',
-                              color: item.total_days === 3 ? '#f472b6' : '#fbbf24',
-                              border: item.total_days === 3 ? '1px solid rgba(236, 72, 153, 0.4)' : '1px solid rgba(245, 158, 11, 0.4)'
-                            }}
-                          >
-                            {item.total_days === 3 ? '🌟 3-Day Link' : '⚡ 2-Day Link'}
-                          </span>
-                        )}
-                      </div>
-
-                      <div
-                        style={{
-                          width: '18px',
-                          height: '18px',
-                          borderRadius: '50%',
-                          border: isSelected ? '2px solid #fbbf24' : '1.5px solid rgba(255, 255, 255, 0.2)',
-                          background: isSelected ? '#fbbf24' : 'transparent',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '0.7rem',
-                          color: '#000000',
-                          fontWeight: 900
-                        }}
-                      >
-                        {isSelected ? '✓' : ''}
-                      </div>
-                    </div>
-
-                    {/* Route & Timings */}
-                    {!isRest && !isAvailable && !isLeave && (
-                      <div style={{ fontSize: '0.76rem', color: '#9ca3af', display: 'flex', justifyContent: 'space-between' }}>
-                        <span>
-                          {item.from_station || 'GNT'} ➔ {item.to_station || 'HQ'}
-                        </span>
-                        {item.dep_time && (
-                          <span style={{ color: '#d1d5db' }}>
-                            DEP: {item.dep_time} {item.arr_time ? `• ARR: ${item.arr_time}` : ''}
-                          </span>
-                        )}
-                      </div>
-                    )}
-
-                    {item.day_of_week && (
-                      <div style={{ fontSize: '0.72rem', color: '#d4a15c', fontWeight: 600 }}>
-                        Runs: {item.day_of_week}
-                      </div>
-                    )}
+                        </button>
+                      );
+                    })}
                   </div>
-                );
-              })}
-            </div>
-          )}
+                </div>
+              )}
 
-          {/* Selected Item Confirmation Box */}
-          {selectedItem && (
-            <div
-              style={{
-                marginTop: '10px',
-                padding: '12px 16px',
-                background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.12), rgba(0, 0, 0, 0.4))',
-                border: '1.5px solid #d4a15c',
-                borderRadius: '10px',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: '8px'
-              }}
-            >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span style={{ fontSize: '0.84rem', color: '#fbbf24', fontWeight: 800 }}>
-                  Selected Duty: {selectedItem.label || selectedItem.train_numbers}
-                </span>
-                <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
-                  Ready to confirm
-                </span>
-              </div>
+              {/* Train / Duty Cards Grid */}
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '8px' }}>
+                {filteredItems.slice(0, 120).map((item) => {
+                  const isSelected = selectedItem?.id === item.id;
+                  const isNonDaily = item.type === 'NON_DAILY';
+                  const statusMeta = STANDARD_STATUS_META[item.type];
+                  const isStandardStatus = Boolean(statusMeta);
 
-              <div>
-                <input
-                  type="text"
-                  value={customRemarks}
-                  onChange={(e) => setCustomRemarks(e.target.value)}
-                  placeholder="Optional note / remarks for TA, NDA & Audit Log..."
-                  style={{
-                    width: '100%',
-                    padding: '6px 10px',
-                    background: 'rgba(0, 0, 0, 0.5)',
-                    border: '1px solid rgba(255, 255, 255, 0.15)',
-                    borderRadius: '6px',
-                    color: '#ffffff',
-                    fontSize: '0.8rem'
-                  }}
-                />
+                  let borderCol = 'rgba(255, 255, 255, 0.08)';
+                  let bgCol = 'rgba(255, 255, 255, 0.02)';
+
+                  if (isSelected) {
+                    borderCol = '#fbbf24';
+                    bgCol = 'rgba(212, 161, 92, 0.16)';
+                  } else if (statusMeta) {
+                    borderCol = statusMeta.border;
+                    bgCol = statusMeta.bg;
+                  } else if (isNonDaily) {
+                    borderCol = 'rgba(245, 158, 11, 0.3)';
+                  }
+
+                  return (
+                    <div
+                      key={item.id}
+                      onClick={() => setSelectedItem(item)}
+                      style={{
+                        border: `1.5px solid ${borderCol}`,
+                        background: bgCol,
+                        borderRadius: '10px',
+                        padding: '10px 14px',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: '4px',
+                        transition: 'all 0.15s ease',
+                        boxShadow: isSelected ? '0 0 15px rgba(212, 161, 92, 0.25)' : 'none'
+                      }}
+                    >
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span
+                            style={{
+                              fontWeight: 800,
+                              fontSize: '0.96rem',
+                              color: isSelected ? '#fbbf24' : '#ffffff'
+                            }}
+                          >
+                            {isStandardStatus
+                              ? (item.label || item.type)
+                              : `Tr. ${item.train_numbers || item.train_out || '---'}`}
+                          </span>
+                          {isStandardStatus && statusMeta && (
+                            <span
+                              style={{
+                                fontSize: '0.68rem',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: 'rgba(0, 0, 0, 0.35)',
+                                color: statusMeta.color,
+                                border: `1px solid ${statusMeta.border}`
+                              }}
+                            >
+                              {item.leave_type || statusMeta.shortCode}
+                            </span>
+                          )}
+                          {item.link_number && (
+                            <span
+                              style={{
+                                fontSize: '0.7rem',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: item.category_id === 1 ? 'rgba(56, 189, 248, 0.18)' : 'rgba(168, 85, 247, 0.18)',
+                                color: item.category_id === 1 ? '#38bdf8' : '#c084fc',
+                                border: item.category_id === 1 ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid rgba(168, 85, 247, 0.4)'
+                              }}
+                            >
+                              {item.category_id === 1 ? 'COR' : 'SL'} #{item.link_number}
+                            </span>
+                          )}
+                          {isNonDaily && (
+                            <span
+                              style={{
+                                fontSize: '0.68rem',
+                                fontWeight: 800,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: item.total_days === 3 ? 'rgba(236, 72, 153, 0.2)' : 'rgba(245, 158, 11, 0.2)',
+                                color: item.total_days === 3 ? '#f472b6' : '#fbbf24',
+                                border: item.total_days === 3 ? '1px solid rgba(236, 72, 153, 0.4)' : '1px solid rgba(245, 158, 11, 0.4)'
+                              }}
+                            >
+                              {item.total_days === 3 ? '🌟 3-Day Link' : '⚡ 2-Day Link'}
+                            </span>
+                          )}
+                        </div>
+
+                        <div
+                          style={{
+                            width: '18px',
+                            height: '18px',
+                            borderRadius: '50%',
+                            border: isSelected ? '2px solid #fbbf24' : '1.5px solid rgba(255, 255, 255, 0.2)',
+                            background: isSelected ? '#fbbf24' : 'transparent',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            fontSize: '0.7rem',
+                            color: '#000000',
+                            fontWeight: 900,
+                            flexShrink: 0
+                          }}
+                        >
+                          {isSelected ? '✓' : ''}
+                        </div>
+                      </div>
+
+                      {/* Route & Timings OR Status Description */}
+                      {isStandardStatus && statusMeta ? (
+                        <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
+                          {statusMeta.subtitle}
+                        </div>
+                      ) : (
+                        <div style={{ fontSize: '0.76rem', color: '#9ca3af', display: 'flex', justifyContent: 'space-between' }}>
+                          <span>
+                            {item.from_station || 'GNT'} ➔ {item.to_station || 'HQ'}
+                          </span>
+                          {item.dep_time && (
+                            <span style={{ color: '#d1d5db' }}>
+                              DEP: {item.dep_time} {item.arr_time ? `• ARR: ${item.arr_time}` : ''}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {item.day_of_week && (
+                        <div style={{ fontSize: '0.72rem', color: '#d4a15c', fontWeight: 600 }}>
+                          Runs: {item.day_of_week}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+            </>
           )}
         </div>
+
+        {/* Pinned Selected Item Confirmation Box */}
+        {selectedItem && (
+          <div
+            style={{
+              padding: '10px 24px',
+              background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.14), rgba(20, 21, 26, 0.96))',
+              borderTop: '1px solid rgba(212, 161, 92, 0.45)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px'
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: '0.84rem', color: '#fbbf24', fontWeight: 800 }}>
+                Selected Duty: {selectedItem.label || selectedItem.train_numbers}
+              </span>
+              <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
+                Ready to confirm
+              </span>
+            </div>
+
+            <input
+              type="text"
+              value={customRemarks}
+              onChange={(e) => setCustomRemarks(e.target.value)}
+              placeholder="Optional note / reason / remarks for Muster, TA, NDA & Audit Log..."
+              style={{
+                width: '100%',
+                padding: '6px 10px',
+                background: 'rgba(0, 0, 0, 0.5)',
+                border: '1px solid rgba(255, 255, 255, 0.15)',
+                borderRadius: '6px',
+                color: '#ffffff',
+                fontSize: '0.8rem'
+              }}
+            />
+          </div>
+        )}
 
         {/* Footer Actions */}
         <div

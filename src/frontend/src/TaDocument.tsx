@@ -124,7 +124,7 @@ export interface TaDocumentProps {
 }
 
 export default function TaDocument({
-  authToken,
+  authToken: propAuthToken,
   categories = [],
   selectedCatId,
   setSelectedCatId,
@@ -137,6 +137,7 @@ export default function TaDocument({
   isEmployee = false,
   lockedStaffId
 }: TaDocumentProps) {
+  const authToken = propAuthToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token')) : '') || '';
   const [staffList, setStaffList] = useState([]);
   const [internalStaffId, setInternalStaffId] = useState('');
   const [internalYear, setInternalYear] = useState('2026');
