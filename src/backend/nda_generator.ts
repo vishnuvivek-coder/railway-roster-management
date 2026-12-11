@@ -1,16 +1,35 @@
-const { generateStaffTaJournal, generateDefaultStaffSignature } = require('./ta_generator');
+const { generateStaffTaJournal, generateDefaultStaffSignature, KNOWN_LINK_TRAIN_TIMINGS } = require('./ta_generator');
 
 /**
- * Helper to parse time strings like '17:45', '5:10', '00:50', '23:30' into minutes from 00:00 (0..1439)
+ * Helper to parse time strings like '17:45', '5:10', '00:50', '23:30:00' into minutes from 00:00 (0..1439)
  */
 function parseTimeToMinutes(timeStr) {
-  if (!timeStr || timeStr === '---' || timeStr === '--' || timeStr === '') return null;
-  const match = timeStr.trim().match(/^(\d{1,2})[:.](\d{2})$/);
+  if (!timeStr || timeStr === '---' || timeStr === '--' || timeStr === '-' || timeStr === '') return null;
+  const match = String(timeStr).trim().match(/^(\d{1,2})[:.](\d{2})(?::\d{2})?$/);
   if (!match) return null;
   const hours = parseInt(match[1], 10);
   const minutes = parseInt(match[2], 10);
   if (isNaN(hours) || isNaN(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) return null;
   return hours * 60 + minutes;
+}
+
+function cleanNdaField(val) {
+  const s = String(val || '').trim();
+  if (!s || s === '---' || s === '--' || s === '-') return '';
+  return s;
+}
+
+function normalizeNdaDateKey(d) {
+  if (!d) return '';
+  const s = String(d).trim();
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) return `${parseInt(iso[3], 10)}/${parseInt(iso[2], 10)}/${iso[1].slice(-2)}`;
+  const dmy = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
+  if (dmy) {
+    const yr = dmy[3].length === 4 ? dmy[3].slice(-2) : dmy[3];
+    return `${parseInt(dmy[1], 10)}/${parseInt(dmy[2], 10)}/${yr}`;
+  }
+  return s;
 }
 
 /**
@@ -24,10 +43,7 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
 
   if (depMins === null && arrMins === null) return null;
 
-  // Intermediate legs connecting to return train back to Headquarters do NOT get duplicate NDA points
-  if (trainNo === '17226' && toStn === 'BZA') {
-    return null;
-  }
+  // Daytime feeder legs (e.g. 67230 / 17281 GNT -> BZA in evening 16:25-18:50) have no NDA hours
   if ((trainNo === '67230' || trainNo === '17281') && toStn === 'BZA') {
     return null;
   }
@@ -40,6 +56,9 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
     return 8;
   }
   if (trainNo === '17225' && toStn === 'GTL' && arrMins !== null) {
+    return 8;
+  }
+  if (trainNo === '17226' && toStn === 'GNT' && arrMins !== null) {
     return 8;
   }
 
@@ -86,9 +105,23 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
     return Math.round(nightMins / 60);
   }
 
-  // 2. Arrival only (e.g. arrival on start of period from overnight journey)
+  // 2. Arrival only
   if (depMins === null && arrMins !== null) {
-    let priorNight = 0;
+    // Late evening arrival on same day (e.g. 22:45 BZA): overlap with 22:00-24:00 only
+    if (arrMins >= 1320) {
+      const nightMins = getNightOverlap(1320, arrMins + 30);
+      if (nightMins <= 0) return null;
+      return Math.round(nightMins / 60);
+    }
+    // Afternoon/early evening arrival (12:00..21:59) without departure time: only closing window if near 22:00
+    if (arrMins >= 720) {
+      const nightMins = getNightOverlap(1320, arrMins + 30);
+      if (nightMins <= 0) return null;
+      return Math.round(nightMins / 60);
+    }
+
+    // Overnight arrival before noon (00:00..11:59) from prior night
+    let priorNight = 120;
     if (trainNo === '12734') priorNight = 70;
     else if (trainNo === '12733') priorNight = 120;
     else if (trainNo === '18047') priorNight = 120;
@@ -97,9 +130,7 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
     else if (trainNo === '20629') priorNight = 120;
     else if (trainNo === '20630') priorNight = 30;
     else if (trainNo === '12604') priorNight = 80;
-    else priorNight = 120;
 
-    // Add 30 mins after actual arrival
     const dutyEnd = arrMins + 30;
     const morningMins = Math.max(0, Math.min(dutyEnd, 360));
     const totalNight = priorNight + morningMins;
@@ -126,101 +157,163 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
 }
 
 /**
+ * Resolve clean timings and stations for a TA row, falling back to sched_* or KNOWN_LINK_TRAIN_TIMINGS
+ */
+function resolveTaRowInfo(r) {
+  const trainNo = String(r?.train_no || '').trim();
+  const cleanCode = trainNo.match(/\d{5}/)?.[0] || trainNo;
+  const known = KNOWN_LINK_TRAIN_TIMINGS ? (KNOWN_LINK_TRAIN_TIMINGS[cleanCode] || KNOWN_LINK_TRAIN_TIMINGS[trainNo]) : null;
+
+  let fromStn = cleanNdaField(r?.from_station);
+  let toStn = cleanNdaField(r?.to_station);
+  let depTime = cleanNdaField(r?.dep_time) || cleanNdaField(r?.sched_dep);
+  let arrTime = cleanNdaField(r?.arr_time) || cleanNdaField(r?.sched_arr);
+
+  if (!depTime && !arrTime && known) {
+    depTime = cleanNdaField(known.dep);
+    arrTime = cleanNdaField(known.arr);
+    if (!fromStn) fromStn = cleanNdaField(known.from);
+    if (!toStn) toStn = cleanNdaField(known.to);
+  }
+
+  return { trainNo, fromStn, toStn, depTime, arrTime };
+}
+
+/**
  * Stitch raw TA duty rows into cohesive train movements,
  * strictly filtering to movements running between 22:00 and 06:00 (night_hours > 0).
  */
 function buildNdaMovementsFromTaRows(taRows) {
   const movements = [];
   const n = taRows.length;
-  let i = 0;
+  const consumed = new Set();
+  const CONNECTING_TO_GNT = new Set(['12703', '57210', '57201', '67230', '17282']);
 
-  while (i < n) {
+  for (let i = 0; i < n; i++) {
+    if (consumed.has(i)) continue;
     const r = taRows[i];
-    if (r.is_leave || r.train_no === '---' || !r.train_no) {
-      i++;
+    if (!r || r.is_leave || !r.train_no || ['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(String(r.train_no).trim())) {
       continue;
     }
 
-    const isDepOnly = (r.dep_time && r.dep_time !== '---') && (!r.arr_time || r.arr_time === '---');
-    const isArrOnly = (!r.dep_time || r.dep_time === '---') && (r.arr_time && r.arr_time !== '---');
+    const info = resolveTaRowInfo(r);
+    const isDepOnly = Boolean(info.depTime) && !info.arrTime;
+    const isArrOnly = !info.depTime && Boolean(info.arrTime);
 
-    // 1. Paired overnight movement with next row (same train)
-    if (isDepOnly && i + 1 < n) {
-      const nextR = taRows[i + 1];
-      const isNextArrOnly = (!nextR.dep_time || nextR.dep_time === '---') && (nextR.arr_time && nextR.arr_time !== '---');
-      if (nextR.train_no === r.train_no && isNextArrOnly) {
-        const fromStn = (r.from_station && r.from_station !== '---') ? r.from_station : '';
-        const toStn = (nextR.to_station && nextR.to_station !== '---') ? nextR.to_station : '';
-        const depTime = r.dep_time;
-        const arrTime = nextR.arr_time;
-        const nightHrs = calculateNightDutyHours(depTime, arrTime, fromStn, toStn, r.train_no);
+    // 1. Departure-only row: search ahead up to +4 rows (supports split same-day 3-day link transitions)
+    if (isDepOnly) {
+      let matchedArrIdx = -1;
+      let matchedArrInfo = null;
+      for (let j = i + 1; j < Math.min(n, i + 5); j++) {
+        if (consumed.has(j)) continue;
+        const nextR = taRows[j];
+        if (!nextR || nextR.is_leave || !nextR.train_no) continue;
+        const nInfo = resolveTaRowInfo(nextR);
+        const isNextArrOnly = !nInfo.depTime && Boolean(nInfo.arrTime);
+        if (nInfo.trainNo === info.trainNo && isNextArrOnly) {
+          matchedArrIdx = j;
+          matchedArrInfo = nInfo;
+          break;
+        }
+      }
 
+      if (matchedArrIdx !== -1 && matchedArrInfo) {
+        const arrR = taRows[matchedArrIdx];
+        const fromStn = info.fromStn || matchedArrInfo.fromStn;
+        const arrToStn = matchedArrInfo.toStn || info.toStn;
+
+        // Stitch overnight 17226/18048 -> BZA + connecting return train (12703/57210/57201/67230/17282 -> GNT)
+        let stitchedConnIdx = -1;
+        if ((info.trainNo === '17226' || info.trainNo === '18048') && arrToStn === 'BZA') {
+          for (let k = matchedArrIdx + 1; k < Math.min(n, matchedArrIdx + 3); k++) {
+            if (consumed.has(k)) continue;
+            const cR = taRows[k];
+            if (!cR || cR.is_leave || !cR.train_no) continue;
+            const cInfo = resolveTaRowInfo(cR);
+            if (CONNECTING_TO_GNT.has(cInfo.trainNo) && (cInfo.toStn === 'GNT' || !cInfo.toStn)) {
+              stitchedConnIdx = k;
+              const finalArr = cInfo.arrTime || matchedArrInfo.arrTime || '07:35';
+              movements.push({
+                date_str: r.date_str,
+                date_iso: r.date_iso || r.duty_date,
+                train_no: info.trainNo,
+                from_station: fromStn || 'GTL',
+                to_station: 'GNT',
+                act_dep: info.depTime,
+                act_arr: finalArr,
+                night_hours: 8,
+                link_number: r.link_number || arrR.link_number || cR.link_number
+              });
+              consumed.add(matchedArrIdx);
+              consumed.add(k);
+              break;
+            }
+          }
+        }
+        if (stitchedConnIdx !== -1) continue;
+
+        const nightHrs = calculateNightDutyHours(info.depTime, matchedArrInfo.arrTime, fromStn, arrToStn, info.trainNo);
         if (nightHrs && nightHrs > 0) {
           movements.push({
             date_str: r.date_str,
             date_iso: r.date_iso || r.duty_date,
-            train_no: r.train_no,
+            train_no: info.trainNo,
             from_station: fromStn,
-            to_station: toStn,
-            act_dep: depTime,
-            act_arr: arrTime,
+            to_station: arrToStn,
+            act_dep: info.depTime,
+            act_arr: matchedArrInfo.arrTime,
             night_hours: nightHrs,
-            link_number: r.link_number || nextR.link_number
+            link_number: r.link_number || arrR.link_number
           });
         }
-        i += 2;
+        consumed.add(matchedArrIdx);
         continue;
       }
     }
 
-    // 2. Overnight train connecting return leg (e.g. 17226 arriving BZA and connecting 12703 BZA->GNT)
-    if (r.train_no === '17226' && isDepOnly && i + 2 < n) {
-      const arrLeg = taRows[i + 1];
-      const connLeg = taRows[i + 2];
-      if (arrLeg.train_no === '17226' && connLeg.train_no === '12703') {
-        const fromStn = (r.from_station && r.from_station !== '---') ? r.from_station : 'GTL';
-        const toStn = 'GNT';
-        const depTime = r.dep_time;
-        const arrTime = connLeg.arr_time || arrLeg.arr_time || '07:15';
-        const nightHrs = 8;
-        movements.push({
-          date_str: r.date_str,
-          date_iso: r.date_iso || r.duty_date,
-          train_no: '17226',
-          from_station: fromStn,
-          to_station: toStn,
-          act_dep: depTime,
-          act_arr: arrTime,
-          night_hours: nightHrs,
-          link_number: r.link_number
-        });
-        i += 3;
-        continue;
+    // 2. Standalone arrival-only leg (e.g. 17226 -> BZA at 03:55 on boundary/split link) connecting to GNT train
+    if (isArrOnly && info.trainNo === '17226' && info.toStn === 'BZA') {
+      let stitchedConnIdx = -1;
+      for (let k = i + 1; k < Math.min(n, i + 3); k++) {
+        if (consumed.has(k)) continue;
+        const cR = taRows[k];
+        if (!cR || cR.is_leave || !cR.train_no) continue;
+        const cInfo = resolveTaRowInfo(cR);
+        if (CONNECTING_TO_GNT.has(cInfo.trainNo) && (cInfo.toStn === 'GNT' || !cInfo.toStn)) {
+          stitchedConnIdx = k;
+          movements.push({
+            date_str: r.date_str,
+            date_iso: r.date_iso || r.duty_date,
+            train_no: '17226',
+            from_station: info.fromStn || 'GTL',
+            to_station: 'GNT',
+            act_dep: info.depTime,
+            act_arr: cInfo.arrTime || info.arrTime || '07:35',
+            night_hours: 8,
+            link_number: r.link_number || cR.link_number
+          });
+          consumed.add(k);
+          break;
+        }
       }
+      if (stitchedConnIdx !== -1) continue;
     }
 
-    // 3. Single movement (same-day or single-leg)
-    const fromStn = (r.from_station && r.from_station !== '---') ? r.from_station : '';
-    const toStn = (r.to_station && r.to_station !== '---') ? r.to_station : '';
-    const depTime = (r.dep_time && r.dep_time !== '---') ? r.dep_time : '';
-    const arrTime = (r.arr_time && r.arr_time !== '---') ? r.arr_time : '';
-    const nightHrs = calculateNightDutyHours(depTime, arrTime, fromStn, toStn, r.train_no);
-
+    // 3. Single movement (same-day, unpaired arrival, or unpaired end-of-period departure)
+    const nightHrs = calculateNightDutyHours(info.depTime, info.arrTime, info.fromStn, info.toStn, info.trainNo);
     if (nightHrs && nightHrs > 0) {
       movements.push({
         date_str: r.date_str,
         date_iso: r.date_iso || r.duty_date,
-        train_no: r.train_no,
-        from_station: fromStn,
-        to_station: toStn,
-        act_dep: depTime,
-        act_arr: arrTime,
+        train_no: info.trainNo,
+        from_station: info.fromStn,
+        to_station: info.toStn,
+        act_dep: info.depTime,
+        act_arr: info.arrTime,
         night_hours: nightHrs,
         link_number: r.link_number
       });
     }
-
-    i++;
   }
 
   return movements;
@@ -304,13 +397,20 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
 
   const savedNdaMap = {};
   savedEntries.forEach(s => {
-    if (s.date_str && s.train_no) {
-      savedNdaMap[`${s.date_str}_${s.train_no}`] = s;
+    const nDate = normalizeNdaDateKey(s.date_str);
+    const nTrain = String(s.train_no || '').trim();
+    if (nDate && nTrain) {
+      savedNdaMap[`${nDate}_${nTrain}`] = s;
     }
   });
 
   // 3. Build cohesive night movements from TA rows, strictly filtering out daytime trains
   const movements = buildNdaMovementsFromTaRows(taJournal.rows);
+  const taLeaveOrChangedDateSet = new Set(
+    (taJournal.rows || [])
+      .filter(r => r && r.date_str)
+      .map(r => normalizeNdaDateKey(r.date_str))
+  );
 
   const rows = [];
   let rowOrder = 0;
@@ -319,6 +419,7 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
     rowOrder++;
     const trainNo = m.train_no;
     const dateStr = m.date_str;
+    const normDateKey = normalizeNdaDateKey(dateStr);
     const dateIso = m.date_iso;
 
     let actDep = m.act_dep;
@@ -331,7 +432,7 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
 
     // If there is an existing saved custom nda_entry matching this date and train, preserve manual night_hours
     // while keeping authoritative TA stations and timings synced whenever TA has valid values.
-    const saved = savedNdaMap[`${dateStr}_${trainNo}`];
+    const saved = savedNdaMap[`${normDateKey}_${String(trainNo || '').trim()}`];
     if (saved) {
       const taDepClean = (m.act_dep && m.act_dep !== '---') ? m.act_dep : '';
       const taArrClean = (m.act_arr && m.act_arr !== '---') ? m.act_arr : '';
@@ -354,11 +455,13 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
         toStn = saved.to_station;
       }
 
+      const savedDepClean = (saved.act_dep && saved.act_dep !== '---') ? saved.act_dep : '';
+      const savedArrClean = (saved.act_arr && saved.act_arr !== '---') ? saved.act_arr : '';
       const timingsChangedSinceSave =
-        (taDepClean && saved.act_dep && saved.act_dep !== '---' && saved.act_dep !== taDepClean) ||
-        (taArrClean && saved.act_arr && saved.act_arr !== '---' && saved.act_arr !== taArrClean);
+        (taDepClean && savedDepClean !== taDepClean) ||
+        (taArrClean && savedArrClean !== taArrClean);
 
-      if (!timingsChangedSinceSave && saved.night_hours !== null && saved.night_hours !== undefined) {
+      if (!timingsChangedSinceSave && saved.night_hours !== null && saved.night_hours !== undefined && parseFloat(saved.night_hours) > 0) {
         nightHours = parseFloat(saved.night_hours);
       } else {
         const depToCheck = (schedDep && schedDep !== '---') ? schedDep : actDep;
@@ -385,12 +488,14 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
     });
   }
 
-  // Also preserve any explicitly added custom saved NDA rows (e.g. "+ Add Row") not present in TA movements
-  const matchedSavedKeys = new Set(rows.map(r => `${r.date_str}_${r.train_no}`));
+  // Preserve custom "+ Add Row" entries only if they are genuinely manual extras not superseded by TA dates
+  const matchedSavedKeys = new Set(rows.map(r => `${normalizeNdaDateKey(r.date_str)}_${String(r.train_no || '').trim()}`));
   for (const s of savedEntries) {
     if (!s) continue;
-    const key = `${s.date_str || ''}_${s.train_no || ''}`;
+    const key = `${normalizeNdaDateKey(s.date_str)}_${String(s.train_no || '').trim()}`;
     if (matchedSavedKeys.has(key)) continue;
+    // Skip stale pre-saved rows for dates already covered in TA with a different/daytime duty
+    if (s.date_str && taLeaveOrChangedDateSet.has(normalizeNdaDateKey(s.date_str))) continue;
     const hasCustomContent = Boolean(
       (s.night_hours !== null && s.night_hours !== undefined && s.night_hours !== '') ||
       (s.act_dep && s.act_dep !== '---') ||

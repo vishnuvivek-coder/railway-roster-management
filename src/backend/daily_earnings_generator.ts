@@ -1,4 +1,5 @@
 const { getDayOffset, getBaseLinkNumber, getCategoryParamsForDate } = require('./rotation');
+const { generateStaffTaJournal } = require('./ta_generator');
 
 /**
  * Clean helper to parse train numbers
@@ -396,7 +397,7 @@ async function generateStaffMonthlyEarnings(db, staffId, year, month) {
   dPrevMonth.setDate(dPrevMonth.getDate() - 1);
   const lookbackStartStr = dPrevMonth.toISOString().split('T')[0];
 
-  const [savedEntries, staffOverrides, allPublishedLinks] = await Promise.all([
+  const [savedEntries, staffOverrides, allPublishedLinks, taJournal] = await Promise.all([
     all(
       `SELECT * FROM daily_earnings_entries 
        WHERE staff_id = ? AND date >= ? AND date <= ? 
@@ -410,8 +411,19 @@ async function generateStaffMonthlyEarnings(db, staffId, year, month) {
     all(`SELECT * FROM links 
          WHERE (status = 'published' OR status IS NULL OR status = '') 
            AND (status != 'draft')
-           AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))`)
+           AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))`),
+    generateStaffTaJournal(db, staffId, y, m, startDateStr, endDateStr).catch(() => null)
   ]);
+
+  const taByDate = new Map();
+  if (taJournal && Array.isArray(taJournal.rows)) {
+    for (const r of taJournal.rows) {
+      const dIso = r.date_iso || r.duty_date;
+      if (!dIso) continue;
+      if (!taByDate.has(dIso)) taByDate.set(dIso, []);
+      taByDate.get(dIso).push(r);
+    }
+  }
 
   const savedMap = new Map();
   if (Array.isArray(savedEntries)) {
@@ -506,15 +518,38 @@ async function generateStaffMonthlyEarnings(db, staffId, year, month) {
       dutyText = 'SPARE (HQ)';
     }
 
+    // Reconcile against authoritative TA Journal rows for this date (Single Source of Truth)
+    // Includes working on Rest Day / Extra Crew / Changed Link where TA has active worked trains
+    const taDayRows = (taByDate.get(dateIso) || []).filter(
+      r => r && !r.is_leave && r.train_no && !['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(String(r.train_no).trim())
+    );
+    if (taDayRows.length > 0) {
+      const uniqueTaTrains = [];
+      for (const tr of taDayRows) {
+        const tn = String(tr.train_no).trim();
+        if (tn && !uniqueTaTrains.includes(tn)) uniqueTaTrains.push(tn);
+      }
+      if (uniqueTaTrains.length > 0) {
+        dutyText = uniqueTaTrains.join('/');
+      }
+      const firstValidFrom = taDayRows.map(r => String(r.from_station || '').trim()).find(s => s && s !== '---' && s !== '--');
+      const lastValidTo = [...taDayRows].reverse().map(r => String(r.to_station || '').trim()).find(s => s && s !== '---' && s !== '--');
+      if (firstValidFrom) fromStation = firstValidFrom;
+      if (lastValidTo) toStation = lastValidTo;
+    }
+
     const saved = savedMap.get(dateIso);
+    const effectiveDuty = taDayRows.length > 0
+      ? dutyText
+      : (saved?.duty || dutyText);
 
     days.push({
       date: dateIso,
       date_formatted: dateFormatted,
       day_of_week: dayOfWeek,
-      duty: saved?.duty || dutyText,
-      from_station: saved?.from_station || fromStation,
-      to_station: saved?.to_station || toStation,
+      duty: effectiveDuty,
+      from_station: (taDayRows.length > 0 && fromStation) ? fromStation : (saved?.from_station || fromStation),
+      to_station: (taDayRows.length > 0 && toStation) ? toStation : (saved?.to_station || toStation),
       twt_nc: saved ? saved.twt_nc : 0,
       twt_fare: saved ? saved.twt_fare : 0,
       twt_penalty: saved ? saved.twt_penalty : 0,
@@ -533,7 +568,7 @@ async function generateStaffMonthlyEarnings(db, staffId, year, month) {
       nc_gtot_nc: saved ? saved.nc_gtot_nc : 0,
       nc_gtot_amt: saved ? saved.nc_gtot_amt : 0,
       remarks: saved ? saved.remarks : '',
-      is_rest: dutyText === 'REST' || (saved && saved.duty === 'REST'),
+      is_rest: effectiveDuty === 'REST',
       has_earnings: saved ? (saved.nc_gtot_amt > 0 || saved.nc_gtot_nc > 0) : false
     });
   }

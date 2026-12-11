@@ -125,10 +125,7 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
 
   if (depMins === null && arrMins === null) return null;
 
-  // Intermediate legs connecting to return train back to Headquarters do NOT get duplicate NDA points
-  if (trainNo === '17226' && toStn === 'BZA') {
-    return null;
-  }
+  // Daytime feeder legs have no NDA hours
   if ((trainNo === '67230' || trainNo === '17281') && toStn === 'BZA') {
     return null;
   }
@@ -141,6 +138,9 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
     return 8;
   }
   if (trainNo === '17225' && toStn === 'GTL' && arrMins !== null) {
+    return 8;
+  }
+  if (trainNo === '17226' && toStn === 'GNT' && arrMins !== null) {
     return 8;
   }
 
@@ -189,7 +189,13 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
 
   // 2. Arrival leg from overnight journey
   if (depMins === null && arrMins !== null) {
-    let priorNight = 0;
+    if (arrMins >= 720) {
+      const nightMins = getNightOverlap(1320, arrMins + 30);
+      if (nightMins <= 0) return null;
+      return Math.round(nightMins / 60);
+    }
+
+    let priorNight = 120;
     if (trainNo === '12734') priorNight = 70;
     else if (trainNo === '12733') priorNight = 120;
     else if (trainNo === '18047') priorNight = 120;
@@ -198,7 +204,6 @@ function calculateNightDutyHours(depTime, arrTime, fromStn = '', toStn = '', tra
     else if (trainNo === '20629') priorNight = 120;
     else if (trainNo === '20630') priorNight = 30;
     else if (trainNo === '12604') priorNight = 80;
-    else priorNight = 120;
 
     // Add 30 mins after actual arrival
     const dutyEnd = arrMins + 30;

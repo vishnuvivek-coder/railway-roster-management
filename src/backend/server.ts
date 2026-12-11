@@ -9458,7 +9458,7 @@ async function syncDocumentsAndEarningsForStaffDate(staffId: any, dateStr: any, 
 
     const { dutyText, isLeaveOrRest, remarks, preserveCustomTa } = options;
 
-    // 1. Clear stale custom saved rows for this specific date concurrently in parallel
+    // 1. Clear stale NDA rows and empty Diary placeholders for this date (preserve Diary rows that hold EFT / Remittance values!)
     const deleteQueries = [
       run(
         `DELETE FROM nda_entries 
@@ -9467,10 +9467,30 @@ async function syncDocumentsAndEarningsForStaffDate(staffId: any, dateStr: any, 
       ),
       run(
         `DELETE FROM diary_entries 
-         WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ? OR date_str = ? OR date_str = ?)`,
+         WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ? OR date_str = ? OR date_str = ?)
+           AND COALESCE(TRIM(eft_from), '') = ''
+           AND COALESCE(TRIM(eft_to), '') = ''
+           AND COALESCE(total_issued, 0) = 0
+           AND COALESCE(no_of_cases, 0) = 0
+           AND COALESCE(collected_rs, 0) = 0
+           AND COALESCE(total_amount, 0) = 0
+           AND COALESCE(TRIM(remit_mr_no), '') = ''
+           AND COALESCE(TRIM(remit_station), '') = ''
+           AND COALESCE(remit_amount, 0) = 0`,
         [staffId, monthYear, dateStr, altShort, altPadded, altFull]
       )
     ];
+
+    if (!isLeaveOrRest && dutyText) {
+      deleteQueries.push(
+        run(
+          `UPDATE diary_entries
+           SET train_no = ?
+           WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ? OR date_str = ? OR date_str = ?)`,
+          [String(dutyText), staffId, monthYear, dateStr, altShort, altPadded, altFull]
+        )
+      );
+    }
 
     if (!preserveCustomTa && !isLeaveOrRest) {
       deleteQueries.push(
@@ -17197,6 +17217,83 @@ app.get('/api/documents/nda/:staffId', authenticateToken, requireAdminOrSelfStaf
       return res.status(200).json({ notFound: true, employee: null, rows: [] });
     }
     console.error('Error generating NDA journal:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/documents/compare-ta/:staffId - Compare NDA, Diary, and Daily Earnings against TA Document (Single Source of Truth)
+app.get('/api/documents/compare-ta/:staffId', authenticateToken, requireAdminOrSelfStaff('staffId'), async (req, res) => {
+  try {
+    const staffId = parseInt(req.params.staffId, 10);
+    let year = parseInt(String(req.query.year || ''), 10);
+    let month = parseInt(String(req.query.month || ''), 10);
+    if (req.query.month && String(req.query.month).includes('-')) {
+      const parts = String(req.query.month).split('-');
+      year = parseInt(parts[0], 10);
+      month = parseInt(parts[1], 10);
+    }
+    if (!year) year = new Date().getFullYear();
+    if (!month) month = new Date().getMonth() + 1;
+
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const defaultEndIso = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
+    const startDate = (req.query.start_date as string) || null;
+    const endDate = (req.query.end_date as string) || defaultEndIso;
+
+    const { generateStaffTaJournal: getTaJournal } = require('./ta_generator');
+    const { generateStaffNdaJournal: getNdaJournal, buildNdaMovementsFromTaRows } = require('./nda_generator');
+    const { generateStaffDiary: getDiary } = require('./diary_generator');
+    const { generateStaffMonthlyEarnings: getEarnings } = require('./daily_earnings_generator');
+
+    const ta = await getTaJournal({ get, all, run }, staffId, year, month, startDate, endDate);
+    const nda = await getNdaJournal({ get, all, run }, staffId, year, month, startDate, endDate);
+    const diary = await getDiary({ get, all, run }, staffId, year, month, startDate, endDate);
+    const earnings = await getEarnings({ get, all, run }, staffId, year, month);
+
+    const taRowsActive = (ta?.rows || []).filter((r: any) => r && !r.is_leave && r.train_no && r.train_no !== '---');
+    const expectedNdaMovements = buildNdaMovementsFromTaRows(ta?.rows || []);
+    const ndaRows = nda?.rows || [];
+    const diaryRows = diary?.rows || [];
+
+    const ndaMismatches = expectedNdaMovements
+      .filter((m: any) => !ndaRows.some((n: any) => String(n.date_str) === String(m.date_str) && String(n.train_no) === String(m.train_no)))
+      .map((m: any) => ({ date_str: m.date_str, train_no: m.train_no, from_station: m.from_station, to_station: m.to_station }));
+
+    const diaryMismatches = taRowsActive
+      .filter((t: any) => !diaryRows.some((d: any) => String(d.date_str) === String(t.date_str) && String(d.train_no) === String(t.train_no)))
+      .map((t: any) => ({ date_str: t.date_str, train_no: t.train_no, from_station: t.from_station, to_station: t.to_station }));
+
+    const earningsMismatches: any[] = [];
+    for (const d of (earnings?.days || [])) {
+      const taDayTrains = taRowsActive
+        .filter((t: any) => (t.date_iso || t.duty_date) === d.date)
+        .map((t: any) => String(t.train_no).trim());
+      if (taDayTrains.length > 0 && (d.is_rest || !taDayTrains.some((tn: string) => String(d.duty || '').includes(tn)))) {
+        earningsMismatches.push({ date: d.date, ta_trains: taDayTrains, earnings_duty: d.duty });
+      }
+    }
+
+    const totalMismatches = ndaMismatches.length + diaryMismatches.length + earningsMismatches.length;
+    res.json({
+      success: true,
+      staff_id: staffId,
+      year,
+      month,
+      in_sync: totalMismatches === 0,
+      counts: {
+        ta_rows: taRowsActive.length,
+        nda_rows: ndaRows.length,
+        diary_rows: diaryRows.length,
+        earnings_days: (earnings?.days || []).length
+      },
+      mismatches: {
+        nda: ndaMismatches,
+        diary: diaryMismatches,
+        earnings: earningsMismatches
+      }
+    });
+  } catch (err: any) {
+    console.error('Error comparing documents to TA:', err);
     res.status(500).json({ error: err.message });
   }
 });
