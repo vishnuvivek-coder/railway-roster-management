@@ -75,7 +75,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const fs = require('fs');
 const path = require('path');
-const { initDb, run, all, get, withTransaction, getDbEngine, syncStaffPfAccounts } = require('./db');
+const { initDb, run, all, get, withTransaction, getDbEngine, getDbPath, closeDatabase, syncStaffPfAccounts } = require('./db');
 const { generateDefaultStaffSignature } = require('./signatureUtils');
 
 const PIN_PEPPER = process.env.PIN_PEPPER || 'RAILWAY_ROSTER_SECURE_PEPPER_2026_!#%*';
@@ -165,14 +165,30 @@ app.get('/healthz', (_req, res) => {
   if (dbInitError) {
     return res.status(503).json({ status: 'error', dbReady: false, error: dbInitError, port: PORT });
   }
-  return res.status(200).json({ status: 'ok', dbReady, port: PORT, engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown' });
+  const dbPath = typeof getDbPath === 'function' ? getDbPath() : 'unknown';
+  return res.status(200).json({
+    status: 'ok',
+    dbReady,
+    port: PORT,
+    engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown',
+    dbPath,
+    persistentVolume: typeof dbPath === 'string' && dbPath.startsWith('/data/')
+  });
 });
 
 app.get('/api/health', (_req, res) => {
   if (dbInitError) {
     return res.status(503).json({ status: 'error', dbReady: false, error: dbInitError, port: PORT });
   }
-  return res.status(200).json({ status: 'ok', dbReady, port: PORT, engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown' });
+  const dbPath = typeof getDbPath === 'function' ? getDbPath() : 'unknown';
+  return res.status(200).json({
+    status: 'ok',
+    dbReady,
+    port: PORT,
+    engine: typeof getDbEngine === 'function' ? getDbEngine() : 'unknown',
+    dbPath,
+    persistentVolume: typeof dbPath === 'string' && dbPath.startsWith('/data/')
+  });
 });
 
 // Gate API DB requests until initDb finishes so early port binding never hits uninitialized DB handles
@@ -192,13 +208,45 @@ app.use('/api', (req, res, next) => {
 });
 
 // Bind listening port immediately so cloud health checks (Fly.io / Render) never time out during cold start
-app.listen(PORT, '0.0.0.0', () => {
+const httpServer = app.listen(PORT, '0.0.0.0', () => {
   console.log(`\n================================================================`);
   console.log(`🚀 [SERVER ONLINE] Railway Roster backend listening on port ${PORT}`);
   console.log(`   Host binding : 0.0.0.0 (all interfaces)`);
   console.log(`   Environment  : ${process.env.NODE_ENV || 'development'}`);
   console.log(`================================================================\n`);
 });
+
+let isShuttingDown = false;
+async function handleGracefulShutdown(signal: string) {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  console.log(`\n[Shutdown] Received ${signal}. Closing HTTP server and checkpointing database...`);
+  const forceExitTimer = setTimeout(() => {
+    console.warn('[Shutdown] Timed out waiting for cleanup; forcing exit.');
+    process.exit(1);
+  }, 8000);
+  forceExitTimer.unref?.();
+
+  try {
+    await new Promise<void>((resolve) => {
+      httpServer.close(() => resolve());
+      setTimeout(resolve, 3000);
+    });
+    if (typeof closeDatabase === 'function') {
+      await closeDatabase();
+    }
+    clearTimeout(forceExitTimer);
+    console.log('[Shutdown] Clean exit complete.');
+    process.exit(0);
+  } catch (err: any) {
+    console.error('[Shutdown] Error during cleanup:', err?.message || err);
+    clearTimeout(forceExitTimer);
+    process.exit(1);
+  }
+}
+
+process.on('SIGINT', () => handleGracefulShutdown('SIGINT'));
+process.on('SIGTERM', () => handleGracefulShutdown('SIGTERM'));
 
 // Initialize Database on startup
 initDb().then(async () => {
@@ -5991,42 +6039,55 @@ app.post('/api/train-ta-nda/reset', async (req, res) => {
 //   • Summary         : GET /api/non-daily-trains
 // ============================================================================
 // Helper function: automatically delete expired non-daily special trains whose validity period (to_date) has ended
+let activeExpiryCleanup: Promise<any[]> | null = null;
 async function cleanupExpiredNonDailyTrains(referenceDate?: string) {
-  try {
-    let today = referenceDate;
-    if (!today) {
-      const now = new Date();
-      // Indian Standard Time (UTC+5:30)
-      const istTime = new Date(now.getTime() + (5.5 * 60 * 60 * 1000));
-      today = istTime.toISOString().split('T')[0];
-    }
-
-    // Find all expired non-daily trains where to_date is provided and strictly past reference/today
-    const expired = await all(
-      `SELECT * FROM non_daily_trains 
-       WHERE to_date IS NOT NULL 
-         AND to_date > '1970-01-01' 
-         AND to_date < ?`,
-      [today]
-    );
-
-    if (expired && expired.length > 0) {
-      for (const t of expired) {
-        await run('DELETE FROM non_daily_trains WHERE id = ?', [t.id]);
-        await run('UPDATE overrides SET extra_train_no = NULL WHERE extra_train_no = ?', [t.train_number]);
-        await logAudit(
-          'System',
-          'AUTO_DELETE_EXPIRED_TRAIN',
-          `Auto-deleted expired non-daily special train ${t.train_number}${t.last_day_train_number ? '/' + t.last_day_train_number : ''} for ${t.day_of_week} (Validity period expired on ${t.to_date})`
-        );
+  if (activeExpiryCleanup) return activeExpiryCleanup;
+  activeExpiryCleanup = (async () => {
+    try {
+      let today = referenceDate;
+      if (!today) {
+        const now = new Date();
+        // Indian Standard Time (UTC+5:30)
+        const istTime = new Date(now.getTime() + (5.5 * 60 * 60 * 1000));
+        today = istTime.toISOString().split('T')[0];
       }
-      console.log(`[Special Train Expiry] Auto-deleted ${expired.length} expired non-daily train(s) whose validity period ended before ${today}.`);
+
+      const deleted = await withTransaction(async (tx: any) => {
+        // Find all expired non-daily trains where to_date is provided and strictly past reference/today
+        const expired = await tx.all(
+          `SELECT * FROM non_daily_trains 
+           WHERE to_date IS NOT NULL 
+             AND to_date > '1970-01-01' 
+             AND to_date < ?`,
+          [today]
+        );
+
+        if (!expired || expired.length === 0) return [];
+
+        for (const t of expired) {
+          await tx.run('DELETE FROM non_daily_trains WHERE id = ?', [t.id]);
+          await tx.run('UPDATE overrides SET extra_train_no = NULL WHERE extra_train_no = ?', [t.train_number]);
+          await logAudit(
+            'System',
+            'AUTO_DELETE_EXPIRED_TRAIN',
+            `Auto-deleted expired non-daily special train ${t.train_number}${t.last_day_train_number ? '/' + t.last_day_train_number : ''} for ${t.day_of_week} (Validity period expired on ${t.to_date})`
+          );
+        }
+        return expired;
+      });
+
+      if (deleted.length > 0) {
+        console.log(`[Special Train Expiry] Auto-deleted ${deleted.length} expired non-daily train(s) whose validity period ended before ${today}.`);
+      }
+      return deleted;
+    } catch (err: any) {
+      console.error('Failed to cleanup expired non-daily trains:', err.message);
+      return [];
+    } finally {
+      activeExpiryCleanup = null;
     }
-    return expired || [];
-  } catch (err: any) {
-    console.error('Failed to cleanup expired non-daily trains:', err.message);
-    return [];
-  }
+  })();
+  return activeExpiryCleanup;
 }
 
 app.get('/api/non-daily-trains', async (req, res) => {

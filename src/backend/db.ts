@@ -44,9 +44,55 @@ function getSqliteDb() {
   _sqliteDb = new sqlite3.Database(dbPath);
   _sqliteDb.configure('busyTimeout', 10000);
   _sqliteDb.run('PRAGMA journal_mode = WAL');
+  _sqliteDb.run('PRAGMA synchronous = NORMAL');
   _sqliteDb.run('PRAGMA busy_timeout = 10000');
   return _sqliteDb;
 }
+
+/**
+ * Checkpoints the SQLite WAL back into the main database file and closes active
+ * DB connections cleanly so SIGINT/SIGTERM restarts never drop committed writes.
+ */
+let _closePromise: Promise<void> | null = null;
+const closeDatabase = async () => {
+  if (_closePromise) return _closePromise;
+  _closePromise = (async () => {
+    try {
+      if (_sqliteDb) {
+        const dbHandle = _sqliteDb;
+        _sqliteDb = null;
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 4000);
+          try {
+            dbHandle.run('PRAGMA wal_checkpoint(TRUNCATE)', () => {
+              dbHandle.close((closeErr: any) => {
+                clearTimeout(timer);
+                if (closeErr) {
+                  console.warn('[DB Shutdown] Warning while closing SQLite:', closeErr.message || closeErr);
+                } else {
+                  console.log(`[DB Shutdown] SQLite WAL checkpointed and closed cleanly (${dbPath}).`);
+                }
+                resolve();
+              });
+            });
+          } catch (_) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      }
+      if (mysqlPool) {
+        const pool = mysqlPool;
+        mysqlPool = null;
+        await pool.end().catch(() => {});
+        console.log('[DB Shutdown] MySQL connection pool closed.');
+      }
+    } catch (err: any) {
+      console.warn('[DB Shutdown] Error closing database:', err?.message || err);
+    }
+  })();
+  return _closePromise;
+};
 let mysqlPool = null;
 let activeEngine = 'sqlite'; // 'mysql' | 'sqlite'
 let isInitializing = false;
@@ -2149,8 +2195,10 @@ async function syncStaffPfAccounts(runFn, allFn, getFn) {
 module.exports = {
   db: getSqliteDb,
   getDbEngine: () => activeEngine,
+  getDbPath: () => (activeEngine === 'mysql' ? `mysql://${process.env.MYSQL_HOST || 'localhost'}/${process.env.MYSQL_DATABASE || 'railway_roster'}` : dbPath),
   getPool: () => mysqlPool,
   initDb,
+  closeDatabase,
   syncStaffPfAccounts: () => syncStaffPfAccounts(run, all, get),
   run,
   all,
@@ -2163,6 +2211,7 @@ export {
   activeEngine,
   mysqlPool,
   initDb,
+  closeDatabase,
   run,
   all,
   get,
