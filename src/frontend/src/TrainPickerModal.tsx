@@ -17,6 +17,16 @@ export interface TrainPickerItem {
   dep_time?: string;
   arr_time?: string;
   total_days?: number;
+  beat_days?: number;
+  beat_links?: Array<{
+    link_number: number;
+    train_numbers: string;
+    train_out: string;
+    train_return?: string;
+    from_station?: string;
+    to_station?: string;
+    route_display?: string;
+  }>;
   day_of_week?: string;
   leave_type?: string;
   label?: string;
@@ -150,8 +160,10 @@ export default function TrainPickerModal({
   const [nonDailyTrains, setNonDailyTrains] = useState<TrainPickerItem[]>(cachedTrainData?.non_daily_trains || []);
   const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>(cachedTrainData?.standard_duties || DEFAULT_STANDARD_DUTIES);
 
-  // Selected item & Date range state (supports From Date -> To Date for Leaves/Rest)
+  // Selected item & Date range / Edit scope state (Single Day vs Full Beat, plus From-To for Leaves/Rest)
   const [selectedItem, setSelectedItem] = useState<TrainPickerItem | null>(null);
+  const [editScope, setEditScope] = useState<'SINGLE_DAY' | 'FULL_BEAT'>('SINGLE_DAY');
+  const [beatDays, setBeatDays] = useState<number>(2);
   const [fromDate, setFromDate] = useState(date || '');
   const [toDate, setToDate] = useState(date || '');
   const [customTrainOut, setCustomTrainOut] = useState('');
@@ -170,6 +182,8 @@ export default function TrainPickerModal({
     if (!isOpen) return;
     setErrorMsg('');
     setSelectedItem(null);
+    setEditScope('SINGLE_DAY');
+    setBeatDays(2);
     setCustomRemarks('');
     setSearchQuery('');
     setActiveCategory(initialCategory || 'ALL');
@@ -247,6 +261,39 @@ export default function TrainPickerModal({
     selectedItem && ['LEAVE', 'SICK', 'CR', 'REST', 'OD', 'ABSENT', 'AVAILABLE'].includes(selectedItem.type)
   );
 
+  // Sync default beat length when item changes
+  useEffect(() => {
+    if (!selectedItem) return;
+    const defaultDays = selectedItem.beat_days || selectedItem.total_days || (selectedItem.train_return ? 2 : 2);
+    setBeatDays(Math.max(1, defaultDays));
+  }, [selectedItem]);
+
+  const activeBeatDays = useMemo(() => {
+    if (editScope !== 'FULL_BEAT') return 1;
+    if (activeCategory !== 'CUSTOM' && selectedItem?.type === 'REGULAR_LINK' && selectedItem.beat_links && selectedItem.beat_links.length > 0) {
+      return selectedItem.beat_links.length;
+    }
+    return Math.max(2, beatDays || 2);
+  }, [editScope, activeCategory, selectedItem, beatDays]);
+
+  const beatDatePreview = useMemo(() => {
+    const base = date || fromDate;
+    if (!base) return [];
+    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    const count = editScope === 'FULL_BEAT' ? activeBeatDays : 1;
+    const arr: Array<{ iso: string; short: string }> = [];
+    try {
+      const start = new Date(base + 'T12:00:00');
+      for (let i = 0; i < count; i++) {
+        const d = new Date(start);
+        d.setDate(start.getDate() + i);
+        const iso = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        arr.push({ iso, short: `${d.getDate()} ${months[d.getMonth()]}` });
+      }
+    } catch {}
+    return arr;
+  }, [date, fromDate, editScope, activeBeatDays]);
+
   // Combined and filtered items across ALL categories (no artificial truncation)
   const filteredItems = useMemo(() => {
     let pool: TrainPickerItem[] = [];
@@ -317,14 +364,23 @@ export default function TrainPickerModal({
     setErrorMsg('');
 
     try {
-      const effectiveFrom = isDateRangeStatusSelected ? (fromDate || date) : date;
-      const effectiveTo = isDateRangeStatusSelected ? ((toDate && toDate >= effectiveFrom) ? toDate : effectiveFrom) : effectiveFrom;
+      const baseStart = date || fromDate;
+      const effectiveFrom = isDateRangeStatusSelected ? (fromDate || date) : baseStart;
+      let effectiveTo = isDateRangeStatusSelected
+        ? ((toDate && toDate >= effectiveFrom) ? toDate : effectiveFrom)
+        : effectiveFrom;
+
+      if (!isDateRangeStatusSelected && editScope === 'FULL_BEAT' && beatDatePreview.length > 1) {
+        effectiveTo = beatDatePreview[beatDatePreview.length - 1].iso;
+      }
 
       const payload: any = {
         staff_id: parseInt(String(staffId), 10),
         date: effectiveFrom,
         from_date: effectiveFrom,
-        to_date: effectiveTo
+        to_date: effectiveTo,
+        edit_scope: isDateRangeStatusSelected ? 'SINGLE_DAY' : editScope,
+        beat_days: isDateRangeStatusSelected ? leaveDayCount : activeBeatDays
       };
 
       if (activeCategory === 'CUSTOM') {
@@ -343,7 +399,10 @@ export default function TrainPickerModal({
         payload.leave_type = selectedItem.leave_type || null;
         payload.from_station = selectedItem.from_station || null;
         payload.to_station = selectedItem.to_station || null;
-        payload.total_days = selectedItem.total_days || 2;
+        payload.total_days = selectedItem.total_days || activeBeatDays || 2;
+        if (editScope === 'FULL_BEAT' && selectedItem.type === 'REGULAR_LINK' && selectedItem.beat_links) {
+          payload.beat_schedule = selectedItem.beat_links;
+        }
         payload.remarks = customRemarks.trim() || selectedItem.remarks || selectedItem.label || '';
       }
 
@@ -808,7 +867,69 @@ export default function TrainPickerModal({
                 />
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px', padding: '10px 12px', borderRadius: '9px', background: 'rgba(212, 161, 92, 0.08)', border: '1px solid rgba(212, 161, 92, 0.3)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fbbf24' }}>Edit Scope:</span>
+                  <button
+                    type="button"
+                    onClick={() => setEditScope('SINGLE_DAY')}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: editScope === 'SINGLE_DAY' ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.16)',
+                      background: editScope === 'SINGLE_DAY' ? 'rgba(212,161,92,0.28)' : 'rgba(0,0,0,0.4)',
+                      color: editScope === 'SINGLE_DAY' ? '#fbbf24' : '#d1d5db',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    📅 Single Day ({dateFormatted || date})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditScope('FULL_BEAT');
+                      if (beatDays < 2) setBeatDays(customTrainReturn.trim() ? 2 : 2);
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      borderRadius: '6px',
+                      border: editScope === 'FULL_BEAT' ? '1.5px solid #38bdf8' : '1px solid rgba(255,255,255,0.16)',
+                      background: editScope === 'FULL_BEAT' ? 'rgba(56,189,248,0.22)' : 'rgba(0,0,0,0.4)',
+                      color: editScope === 'FULL_BEAT' ? '#38bdf8' : '#d1d5db',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    🚆 Full Beat (Multi-Day)
+                  </button>
+                  {editScope === 'FULL_BEAT' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginLeft: '4px' }}>
+                      {[2, 3].map(dCount => (
+                        <button
+                          key={dCount}
+                          type="button"
+                          onClick={() => setBeatDays(dCount)}
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: '5px',
+                            border: beatDays === dCount ? '1px solid #34d399' : '1px solid rgba(255,255,255,0.15)',
+                            background: beatDays === dCount ? 'rgba(16,185,129,0.2)' : 'rgba(0,0,0,0.4)',
+                            color: beatDays === dCount ? '#34d399' : '#9ca3af',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {dCount}-Day Beat
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={handleSave}
@@ -827,7 +948,7 @@ export default function TrainPickerModal({
                     boxShadow: customTrainOut.trim() ? '0 4px 12px rgba(212, 161, 92, 0.35)' : 'none'
                   }}
                 >
-                  {submitting ? '⏳ Saving...' : '💾 Save Custom Train'}
+                  {submitting ? '⏳ Saving...' : (editScope === 'FULL_BEAT' ? `💾 Save Full Beat (${activeBeatDays}d)` : '💾 Save Custom Train')}
                 </button>
               </div>
             </div>
@@ -960,6 +1081,22 @@ export default function TrainPickerModal({
                             </span>
                           )}
 
+                          {item.type === 'REGULAR_LINK' && item.beat_days && item.beat_days > 1 && (
+                            <span
+                              style={{
+                                fontSize: '0.65rem',
+                                fontWeight: 700,
+                                padding: '2px 6px',
+                                borderRadius: '5px',
+                                background: 'rgba(16, 185, 129, 0.14)',
+                                color: '#6ee7b7',
+                                border: '1px solid rgba(16, 185, 129, 0.32)'
+                              }}
+                            >
+                              {item.beat_days}-Day Beat
+                            </span>
+                          )}
+
                           {isSingleTrain && (
                             <span
                               style={{
@@ -1079,7 +1216,9 @@ export default function TrainPickerModal({
                 <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
                   {isDateRangeStatusSelected
                     ? `Applying for ${leaveDayCount} day${leaveDayCount > 1 ? 's' : ''}`
-                    : `Ready to save for ${dateFormatted || date}`}
+                    : (editScope === 'FULL_BEAT' && beatDatePreview.length > 1
+                        ? `Full Beat: ${beatDatePreview[0].short} ➔ ${beatDatePreview[beatDatePreview.length - 1].short} (${beatDatePreview.length} days)`
+                        : `Single Day: ${dateFormatted || date}`)}
                 </span>
                 <button
                   type="button"
@@ -1103,10 +1242,109 @@ export default function TrainPickerModal({
                     ? '⏳ Saving...'
                     : isDateRangeStatusSelected
                       ? `💾 Save (${leaveDayCount}d)`
-                      : '💾 Save'}
+                      : (editScope === 'FULL_BEAT' && activeBeatDays > 1
+                          ? `💾 Save Full Beat (${activeBeatDays}d)`
+                          : '💾 Save Single Day')}
                 </button>
               </div>
             </div>
+
+            {!isDateRangeStatusSelected && (
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '6px',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(56, 189, 248, 0.06)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: '0.75rem', fontWeight: 800, color: '#7dd3fc' }}>
+                    Edit Duration:
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setEditScope('SINGLE_DAY')}
+                    style={{
+                      padding: '4px 11px',
+                      borderRadius: '6px',
+                      border: editScope === 'SINGLE_DAY' ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.16)',
+                      background: editScope === 'SINGLE_DAY' ? 'rgba(212,161,92,0.28)' : 'rgba(0,0,0,0.4)',
+                      color: editScope === 'SINGLE_DAY' ? '#fbbf24' : '#d1d5db',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    📅 Single Day Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditScope('FULL_BEAT')}
+                    style={{
+                      padding: '4px 11px',
+                      borderRadius: '6px',
+                      border: editScope === 'FULL_BEAT' ? '1.5px solid #38bdf8' : '1px solid rgba(255,255,255,0.16)',
+                      background: editScope === 'FULL_BEAT' ? 'rgba(56,189,248,0.24)' : 'rgba(0,0,0,0.4)',
+                      color: editScope === 'FULL_BEAT' ? '#38bdf8' : '#d1d5db',
+                      fontSize: '0.74rem',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    🚆 Full Beat {selectedItem.type === 'REGULAR_LINK' && selectedItem.beat_days && selectedItem.beat_days > 1
+                      ? `(${selectedItem.beat_days}-Day Link)`
+                      : selectedItem.type === 'NON_DAILY' && selectedItem.total_days
+                        ? `(${selectedItem.total_days}-Day Link)`
+                        : '(Multi-Day)'}
+                  </button>
+                  {editScope === 'FULL_BEAT' && selectedItem.type !== 'REGULAR_LINK' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '5px', marginLeft: 'auto' }}>
+                      {[2, 3].map(dCount => (
+                        <button
+                          key={dCount}
+                          type="button"
+                          onClick={() => setBeatDays(dCount)}
+                          style={{
+                            padding: '3px 8px',
+                            borderRadius: '5px',
+                            border: activeBeatDays === dCount ? '1px solid #34d399' : '1px solid rgba(255,255,255,0.16)',
+                            background: activeBeatDays === dCount ? 'rgba(16,185,129,0.22)' : 'rgba(0,0,0,0.4)',
+                            color: activeBeatDays === dCount ? '#34d399' : '#9ca3af',
+                            fontSize: '0.71rem',
+                            fontWeight: 700,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          {dCount} Days
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {editScope === 'FULL_BEAT' && selectedItem.type === 'REGULAR_LINK' && selectedItem.beat_links && selectedItem.beat_links.length > 0 && (
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', fontSize: '0.72rem', color: '#cbd5e1' }}>
+                    {selectedItem.beat_links.map((bl, idx) => (
+                      <span
+                        key={bl.link_number}
+                        style={{
+                          padding: '2px 8px',
+                          borderRadius: '5px',
+                          background: 'rgba(0,0,0,0.4)',
+                          border: '1px solid rgba(56,189,248,0.25)'
+                        }}
+                      >
+                        <strong style={{ color: '#38bdf8' }}>{beatDatePreview[idx]?.short || `Day ${idx + 1}`}:</strong> #{bl.link_number} ({bl.train_numbers})
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {isDateRangeStatusSelected && (
               <div

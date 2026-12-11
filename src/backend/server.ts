@@ -10491,6 +10491,33 @@ app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
       });
     }
 
+    // Compute consecutive full-beat chain for every regular link (e.g. Link #1 -> #2 -> #3 ending at GNT)
+    const regularByCatLink = new Map<string, any>();
+    for (const item of regularItems) {
+      regularByCatLink.set(`${item.category_id}_${item.link_number}`, item);
+    }
+    for (const item of regularItems) {
+      const chain: any[] = [];
+      let curLinkNum = Number(item.link_number);
+      for (let step = 0; step < 4; step++) {
+        const match = regularByCatLink.get(`${item.category_id}_${curLinkNum}`);
+        if (!match) break;
+        chain.push({
+          link_number: match.link_number,
+          train_numbers: match.train_numbers,
+          train_out: match.train_out,
+          train_return: match.train_return,
+          from_station: match.from_station,
+          to_station: match.to_station,
+          route_display: match.route_display
+        });
+        if (String(match.to_station || '').toUpperCase() === 'GNT') break;
+        curLinkNum += 1;
+      }
+      item.beat_days = Math.max(1, chain.length);
+      item.beat_links = chain;
+    }
+
     // Add all remaining official trains from KNOWN_LINK_TRAIN_TIMINGS
     if (KNOWN_LINK_TRAIN_TIMINGS) {
       for (const [code, info] of Object.entries<any>(KNOWN_LINK_TRAIN_TIMINGS)) {
@@ -10731,11 +10758,22 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     from_station,
     to_station,
     remarks,
-    total_days
+    total_days,
+    edit_scope,
+    beat_days,
+    beat_schedule
   } = req.body;
 
   const effectiveFromDate = from_date || date;
-  const effectiveToDate = (to_date && effectiveFromDate && to_date >= effectiveFromDate) ? to_date : effectiveFromDate;
+  const effectiveScope = String(edit_scope || 'SINGLE_DAY').trim().toUpperCase() === 'FULL_BEAT' ? 'FULL_BEAT' : 'SINGLE_DAY';
+  const requestedBeatDays = Math.min(10, Math.max(1, parseInt(String(beat_days || total_days || 1), 10) || 1));
+
+  let effectiveToDate = (to_date && effectiveFromDate && to_date >= effectiveFromDate) ? to_date : effectiveFromDate;
+  if (effectiveScope === 'FULL_BEAT' && effectiveToDate === effectiveFromDate && requestedBeatDays > 1) {
+    const endDt = new Date(effectiveFromDate + 'T12:00:00');
+    endDt.setDate(endDt.getDate() + requestedBeatDays - 1);
+    effectiveToDate = `${endDt.getFullYear()}-${String(endDt.getMonth() + 1).padStart(2, '0')}-${String(endDt.getDate()).padStart(2, '0')}`;
+  }
 
   if (!staff_id || !effectiveFromDate || !duty_type) {
     return res.status(400).json({ error: 'staff_id, date, and duty_type are required.' });
@@ -10872,8 +10910,120 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       syncDetails = { targetTrain: finalTrainOut, targetLink, remarks: bookingReason };
     }
 
+    // Build per-day schedule when editing Full Beat (e.g. Link #1 -> #2 -> #3, or 2/3-day Non-Daily / Custom Beat)
+    const beatDaySchedule: any[] = [];
+    if (effectiveScope === 'FULL_BEAT') {
+      if (normDutyType === 'REGULAR_LINK' && targetLink) {
+        if (Array.isArray(beat_schedule) && beat_schedule.length > 0) {
+          for (const bs of beat_schedule) {
+            const bLink = bs.link_number ? parseInt(String(bs.link_number), 10) : targetLink;
+            const bOut = bs.train_out ? String(bs.train_out).trim() : finalTrainOut;
+            const bRet = bs.train_return ? String(bs.train_return).trim() : null;
+            const bLabel = bOut ? (bOut + (bRet ? ` / ${bRet}` : '')) : `Link #${bLink}`;
+            const bReason = remarks || `Worked Full Beat Link #${bLink} (Tr. ${bLabel})`;
+            beatDaySchedule.push({
+              targetLink: bLink,
+              linkStatus: 'CHANGED_LINK',
+              finalTrainOut: bOut,
+              finalTrainReturn: bRet,
+              dutyLabel: bLabel,
+              bookingReason: bReason,
+              isExtra: 0,
+              extraTrainNo: null,
+              syncDetails: { targetLink: bLink, targetTrain: bOut, targetCat: targetCatId, remarks: bReason }
+            });
+          }
+        } else {
+          // Resolve consecutive cyclic link steps from DB automatically
+          const catLinks = await all(
+            `SELECT link_number, train_numbers, to_station, is_rest
+             FROM links
+             WHERE category_id = ?
+               AND (status = 'published' OR status IS NULL OR status = '')
+               AND (status != 'draft')
+               AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
+             ORDER BY CAST(link_number AS SIGNED) ASC, COALESCE(effective_from, '2000-01-01') DESC, id DESC`,
+            [targetCatId]
+          );
+          const linkByNo = new Map<number, any>();
+          for (const cl of (catLinks || [])) {
+            const ln = Number(cl.link_number);
+            if (!linkByNo.has(ln) && !cl.is_rest) linkByNo.set(ln, cl);
+          }
+          let curLn = targetLink;
+          for (let step = 0; step < 4; step++) {
+            const lRow = linkByNo.get(curLn);
+            if (!lRow) break;
+            const parts = String(lRow.train_numbers || '').split(/[\/,]/).map((s: string) => s.trim()).filter(Boolean);
+            const bOut = parts[0] || finalTrainOut;
+            const bRet = parts[1] || null;
+            const bLabel = parts.join(' / ') || `Link #${curLn}`;
+            const bReason = remarks || `Worked Full Beat Link #${curLn} (Tr. ${bLabel})`;
+            beatDaySchedule.push({
+              targetLink: curLn,
+              linkStatus: 'CHANGED_LINK',
+              finalTrainOut: bOut,
+              finalTrainReturn: bRet,
+              dutyLabel: bLabel,
+              bookingReason: bReason,
+              isExtra: 0,
+              extraTrainNo: null,
+              syncDetails: { targetLink: curLn, targetTrain: bOut, targetCat: targetCatId, remarks: bReason }
+            });
+            const toParts = String(lRow.to_station || '').split(/[\/,]/).map((s: string) => s.trim().toUpperCase());
+            if (toParts[toParts.length - 1] === 'GNT') break;
+            curLn += 1;
+          }
+        }
+        // Align datesToUpdate length with resolved regular link beat steps when user picked Full Beat without custom To Date
+        if (beatDaySchedule.length > 1 && (!to_date || to_date === effectiveFromDate)) {
+          datesToUpdate.length = 0;
+          for (let k = 0; k < beatDaySchedule.length; k++) {
+            const dt = new Date(effectiveFromDate + 'T12:00:00');
+            dt.setDate(dt.getDate() + k);
+            datesToUpdate.push(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`);
+          }
+          effectiveToDate = datesToUpdate[datesToUpdate.length - 1];
+        }
+      } else if ((normDutyType === 'NON_DAILY' || normDutyType === 'CUSTOM_TRAIN') && datesToUpdate.length > 1) {
+        const totalD = datesToUpdate.length;
+        for (let idx = 0; idx < totalD; idx++) {
+          const isFirst = idx === 0;
+          const isLast = idx === totalD - 1;
+          const dayOut = isFirst ? finalTrainOut : (isLast && finalTrainReturn ? finalTrainReturn : (finalTrainOut || finalTrainReturn));
+          const dayRet = (!isFirst && !isLast && finalTrainReturn) ? finalTrainReturn : (totalD === 1 ? finalTrainReturn : null);
+          const dayLabel = dayOut ? (dayOut + (dayRet ? ` / ${dayRet}` : '')) : (dutyLabel || 'Beat Duty');
+          const dayExtra = targetLink ? null : dayLabel;
+          const dayReason = remarks || `Full Beat Day ${idx + 1}/${totalD}: Tr. ${dayLabel}`;
+          beatDaySchedule.push({
+            targetLink,
+            linkStatus,
+            finalTrainOut: dayOut,
+            finalTrainReturn: dayRet,
+            dutyLabel: dayLabel,
+            bookingReason: dayReason,
+            isExtra: targetLink ? 0 : 1,
+            extraTrainNo: dayExtra,
+            syncDetails: { targetTrain: dayExtra || dayOut, targetLink, targetCat: targetCatId, remarks: dayReason }
+          });
+        }
+      }
+    }
+
     const undoSnapshots: any[] = [];
-    for (const targetDate of datesToUpdate) {
+    for (let dIdx = 0; dIdx < datesToUpdate.length; dIdx++) {
+      const targetDate = datesToUpdate[dIdx];
+      const daySpec = beatDaySchedule[dIdx] || {
+        targetLink,
+        linkStatus,
+        finalTrainOut,
+        finalTrainReturn,
+        dutyLabel,
+        bookingReason,
+        isExtra,
+        extraTrainNo,
+        syncDetails
+      };
       const dOffset = getDayOffset(cat ? cat.anchor_date : '2026-08-01', targetDate);
       const origLink = getBaseLinkNumber(staff.row_position || 1, dOffset, cat ? cat.cycle_length : 20);
       const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
@@ -10908,21 +11058,21 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
           staff.id,
           targetDate,
           origLink,
-          targetLink,
-          linkStatus,
-          bookingReason,
+          daySpec.targetLink,
+          daySpec.linkStatus,
+          daySpec.bookingReason,
           targetCatId,
-          finalTrainOut,
-          finalTrainReturn,
-          dutyLabel,
-          extraTrainNo,
-          isExtra,
+          daySpec.finalTrainOut,
+          daySpec.finalTrainReturn,
+          daySpec.dutyLabel,
+          daySpec.extraTrainNo,
+          daySpec.isExtra,
           effectiveLeaveType
         ]
       );
 
       // Downstream cascade across TA, NDA, Diary, Returns, Muster, and LR Sheet
-      await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, targetDate, syncDetails);
+      await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, targetDate, daySpec.syncDetails);
     }
 
     // Audit log
@@ -10937,10 +11087,10 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       : (normDutyType === 'LEAVE' || normDutyType === 'OD')
       ? 'STAFF_LEAVE'
       : 'DUTY_CHANGE';
-    const rangeLabel = datesToUpdate.length > 1
-      ? `${effectiveFromDate} to ${effectiveToDate} (${datesToUpdate.length} days)`
-      : effectiveFromDate;
-    const logDesc = `Updated duty for ${staff.name} on ${rangeLabel} to ${dutyLabel || bookingReason} - ${editorSuffix}`;
+    const scopeText = effectiveScope === 'FULL_BEAT' && datesToUpdate.length > 1
+      ? `Full Beat (${effectiveFromDate} to ${effectiveToDate}, ${datesToUpdate.length} days)`
+      : (datesToUpdate.length > 1 ? `${effectiveFromDate} to ${effectiveToDate} (${datesToUpdate.length} days)` : `Single Day (${effectiveFromDate})`);
+    const logDesc = `Updated duty for ${staff.name} [${scopeText}] to ${dutyLabel || bookingReason} - ${editorSuffix}`;
     const firstSnap = undoSnapshots[0] || {};
     const undoData = {
       action: logAction,
@@ -10950,6 +11100,7 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       from_date: effectiveFromDate,
       to_date: effectiveToDate,
       dates: datesToUpdate,
+      edit_scope: effectiveScope,
       snapshots: undoSnapshots,
       duty_type,
       duty_label: dutyLabel,
@@ -10964,7 +11115,9 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
 
     res.json({
       success: true,
-      message: `Duty updated to ${dutyLabel || bookingReason} (${rangeLabel}) successfully! Synced across TA, NDA, Diary, and Returns.`,
+      message: `Duty updated (${scopeText}) to ${dutyLabel || bookingReason} successfully! Synced across TA, NDA, Diary, and Returns.`,
+      edit_scope: effectiveScope,
+      beat_days: datesToUpdate.length,
       duty_label: dutyLabel,
       dates: datesToUpdate
     });
