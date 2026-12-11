@@ -3208,6 +3208,7 @@ export default function App() {
     designation: string;
     date: string;
     currentDuty: string;
+    initialCategory?: 'ALL' | 'STANDARDS' | 'REGULAR' | 'SINGLE_TRAINS' | 'NON_DAILY' | 'CUSTOM';
   } | null>(null);
 
   // Train & Coach Customization State (persisted across sessions)
@@ -6808,6 +6809,40 @@ export default function App() {
                               <span>📄 View in TA Document</span>
                             </button>
                           )}
+
+                          <button
+                            type="button"
+                            className="btn btn-secondary"
+                            onClick={() => {
+                              const defaultDate = (staffRow.days && staffRow.days[0]?.date) || movementStartDate || getLocalDateString();
+                              setEmployeeTrainPicker({
+                                isOpen: true,
+                                staffId: staffRow.staffId,
+                                staffName: staffRow.staffName || currentUser?.name || 'Employee',
+                                pfNo: staffRow.pf_no || currentUser?.pf_no || '',
+                                designation: staffRow.designation || '',
+                                date: defaultDate,
+                                currentDuty: 'Leave / Rest Selection',
+                                initialCategory: 'STANDARDS'
+                              });
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '8px 14px',
+                              fontSize: '0.85rem',
+                              borderRadius: '8px',
+                              background: 'rgba(16, 185, 129, 0.14)',
+                              color: '#34d399',
+                              border: '1px solid rgba(16, 185, 129, 0.45)',
+                              fontWeight: 700,
+                              cursor: 'pointer'
+                            }}
+                            title="Apply Leave, Sick, CR, or Rest with From Date & To Date"
+                          >
+                            <span>🏖️ Apply Leave / Rest</span>
+                          </button>
                         </div>
 
                         <div style={{ 
@@ -17234,6 +17269,7 @@ export default function App() {
           currentDuty={employeeTrainPicker.currentDuty}
           authToken={authToken}
           isAdmin={isAdmin}
+          initialCategory={employeeTrainPicker.initialCategory || 'ALL'}
           onSuccess={(msg) => {
             onDutyEditSuccess(msg);
             if (activeTab === 'daily-summary' || activeTab === 'daily') fetchDailyDuties();

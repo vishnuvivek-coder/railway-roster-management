@@ -8,13 +8,27 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const { applySeniorityPdfEnrichment } = require('./seniority_pdf_enrichment');
 
-const dbPath = path.join(__dirname, 'roster.db');
+const bundledDbPath = path.join(__dirname, 'roster.db');
+const dbPath = process.env.SQLITE_DB_PATH || process.env.DB_PATH || (fs.existsSync('/data') ? '/data/roster.db' : bundledDbPath);
 const schemaSqlPath = path.join(__dirname, 'mysql_schema.sql');
 
 // Lazy SQLite instance — created on first use, never in production MySQL mode.
 let _sqliteDb: any = null;
 function getSqliteDb() {
   if (_sqliteDb) return _sqliteDb;
+  // Ensure persistent storage directory exists & seed-copy bundled DB on first mount boot
+  try {
+    const dbDir = path.dirname(dbPath);
+    if (!fs.existsSync(dbDir)) {
+      fs.mkdirSync(dbDir, { recursive: true });
+    }
+    if (dbPath !== bundledDbPath && !fs.existsSync(dbPath) && fs.existsSync(bundledDbPath)) {
+      fs.copyFileSync(bundledDbPath, dbPath);
+      console.log(`[DB Engine] Seeded persistent SQLite volume at ${dbPath} from bundled roster.db.`);
+    }
+  } catch (copyErr: any) {
+    console.warn(`[DB Engine] Could not initialize persistent DB path ${dbPath}:`, copyErr?.message || copyErr);
+  }
   // Dynamically require sqlite3 so the module can be loaded on production
   // servers where sqlite3 is not installed (it is an optionalDependency).
   let sqlite3: any;

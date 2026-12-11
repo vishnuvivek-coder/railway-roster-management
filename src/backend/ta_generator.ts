@@ -3287,7 +3287,8 @@ module.exports = {
   resolveLrDutyCode,
   getDutyRowsForLrTrain,
   generateDefaultStaffSignature,
-  getMonthsBetween
+  getMonthsBetween,
+  KNOWN_LINK_TRAIN_TIMINGS
 };
 
 export {
@@ -3303,7 +3304,8 @@ export {
   resolveLrDutyCode,
   getDutyRowsForLrTrain,
   generateDefaultStaffSignature,
-  getMonthsBetween
+  getMonthsBetween,
+  KNOWN_LINK_TRAIN_TIMINGS
 };
 
 

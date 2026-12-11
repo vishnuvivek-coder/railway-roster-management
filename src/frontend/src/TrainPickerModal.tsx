@@ -6,11 +6,14 @@ export interface TrainPickerItem {
   category_id?: number | null;
   category_name?: string;
   link_number?: number | null;
+  coaches?: string;
+  set_type?: string;
   train_numbers?: string;
   train_out?: string;
   train_return?: string;
   from_station?: string;
   to_station?: string;
+  route_display?: string;
   dep_time?: string;
   arr_time?: string;
   total_days?: number;
@@ -20,6 +23,8 @@ export interface TrainPickerItem {
   search_key?: string;
   remarks?: string;
 }
+
+export type TrainPickerCategory = 'ALL' | 'STANDARDS' | 'REGULAR' | 'SINGLE_TRAINS' | 'NON_DAILY' | 'CUSTOM';
 
 export interface TrainPickerModalProps {
   isOpen: boolean;
@@ -32,6 +37,7 @@ export interface TrainPickerModalProps {
   currentDuty?: string;
   authToken?: string;
   isAdmin?: boolean;
+  initialCategory?: TrainPickerCategory;
   onSuccess: (msg: string) => void;
 }
 
@@ -46,12 +52,12 @@ const DEFAULT_STANDARD_DUTIES: TrainPickerItem[] = [
   { id: 'duty_cr', type: 'CR', leave_type: 'CR', category_name: 'Compensatory Rest', label: '💤 Compensatory Rest (CR)', search_key: 'cr compensatory rest off' },
   { id: 'duty_rest', type: 'REST', leave_type: 'REST', category_name: 'Rest', label: '🛌 Weekly Rest / Off (R)', search_key: 'rest off weekly r' },
   { id: 'duty_available', type: 'AVAILABLE', category_name: 'Available / Spare', label: '🏢 Available at HQ (Spare GNT)', search_key: 'available spare hq gnt standby avl' },
-  { id: 'duty_od', type: 'OD', leave_type: 'OD', category_name: 'Official Duty', label: '📋 Official / Other Duty (OD — Training / HQ / Checking)', search_key: 'od official other duty training hq checking office platform squad' },
+  { id: 'duty_od', type: 'OD', leave_type: 'OD', category_name: 'Official Duty', label: '📋 Official / Other Duty (OD — Training / HQ)', search_key: 'od official other duty training hq checking office platform squad' },
   { id: 'duty_absent', type: 'ABSENT', leave_type: 'ABSENT', category_name: 'Absent', label: '❌ Absent / Not Worked (O)', search_key: 'absent o not worked' }
 ];
 
 const STANDARD_STATUS_META: Record<string, { border: string; bg: string; color: string; shortCode: string; subtitle: string }> = {
-  LEAVE: { border: 'rgba(245, 158, 11, 0.35)', bg: 'rgba(245, 158, 11, 0.08)', color: '#fbbf24', shortCode: 'LEAVE', subtitle: 'Sanctioned Leave • Syncs Muster Roll (No TA Claimed)' },
+  LEAVE: { border: 'rgba(245, 158, 11, 0.35)', bg: 'rgba(245, 158, 11, 0.08)', color: '#fbbf24', shortCode: 'LEAVE', subtitle: 'Sanctioned Leave • Syncs Muster Roll & Clears Conflicting TA' },
   SICK: { border: 'rgba(239, 68, 68, 0.38)', bg: 'rgba(239, 68, 68, 0.08)', color: '#f87171', shortCode: 'SICK', subtitle: 'Sick / Medical Leave • Syncs Muster: SICK (No TA Claimed)' },
   CR: { border: 'rgba(139, 92, 246, 0.38)', bg: 'rgba(139, 92, 246, 0.08)', color: '#a78bfa', shortCode: 'CR', subtitle: 'Compensatory Rest • Syncs Muster: CR (No TA Claimed)' },
   REST: { border: 'rgba(16, 185, 129, 0.35)', bg: 'rgba(16, 185, 129, 0.08)', color: '#34d399', shortCode: 'REST', subtitle: 'Weekly Rest / Off • Syncs Muster: R (No TA Claimed)' },
@@ -60,8 +66,32 @@ const STANDARD_STATUS_META: Record<string, { border: string; bg: string; color: 
   ABSENT: { border: 'rgba(244, 63, 94, 0.38)', bg: 'rgba(244, 63, 94, 0.08)', color: '#fb7185', shortCode: 'ABSENT', subtitle: 'Absent / Not Worked • Syncs Muster: O (No TA Claimed)' }
 };
 
+const QUICK_LEAVE_IDS = ['duty_cl', 'duty_lap', 'duty_sick', 'duty_cr', 'duty_rest', 'duty_od'];
+
+const formatRouteFallback = (item: TrainPickerItem) => {
+  if (item.route_display) return item.route_display;
+  const cleanPart = (v?: string) =>
+    String(v || '')
+      .split(/[\/,➔→\-]+/)
+      .map(s => s.trim().toUpperCase())
+      .filter(s => s && s !== '--' && s !== '-' && s !== '---');
+  const f = cleanPart(item.from_station);
+  const t = cleanPart(item.to_station);
+  const chain: string[] = [];
+  for (let i = 0; i < Math.max(f.length, t.length); i++) {
+    if (f[i] && (chain.length === 0 || chain[chain.length - 1] !== f[i])) chain.push(f[i]);
+    if (t[i] && (chain.length === 0 || chain[chain.length - 1] !== t[i])) chain.push(t[i]);
+  }
+  return chain.length >= 2 ? chain.join(' ➔ ') : (chain[0] ? `${chain[0]} ➔ HQ` : 'GNT ➔ HQ');
+};
+
 // Global in-memory cache so trains are fetched eagerly and available instantly
-let cachedTrainData: { regular_links: TrainPickerItem[]; non_daily_trains: TrainPickerItem[]; standard_duties: TrainPickerItem[] } | null = null;
+let cachedTrainData: {
+  regular_links: TrainPickerItem[];
+  single_trains: TrainPickerItem[];
+  non_daily_trains: TrainPickerItem[];
+  standard_duties: TrainPickerItem[];
+} | null = null;
 let trainDataFetchPromise: Promise<any> | null = null;
 
 const prefetchTrains = (explicitToken?: string) => {
@@ -70,6 +100,7 @@ const prefetchTrains = (explicitToken?: string) => {
   const token = explicitToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '';
   if (!token) return;
   trainDataFetchPromise = fetch('/api/trains/searchable-list', {
+    cache: 'no-store',
     headers: { 'Authorization': `Bearer ${token}` }
   })
     .then(r => r.ok ? r.json() : null)
@@ -77,6 +108,7 @@ const prefetchTrains = (explicitToken?: string) => {
       if (data) {
         cachedTrainData = {
           regular_links: data.regular_links || [],
+          single_trains: data.single_trains || [],
           non_daily_trains: data.non_daily_trains || [],
           standard_duties: (data.standard_duties && data.standard_duties.length > 0) ? data.standard_duties : DEFAULT_STANDARD_DUTIES
         };
@@ -91,7 +123,6 @@ const prefetchTrains = (explicitToken?: string) => {
     });
 };
 
-// Start eager prefetch on module import
 prefetchTrains();
 
 export default function TrainPickerModal({
@@ -105,20 +136,24 @@ export default function TrainPickerModal({
   currentDuty = '',
   authToken = '',
   isAdmin = false,
+  initialCategory = 'ALL',
   onSuccess
 }: TrainPickerModalProps) {
   const [loading, setLoading] = useState(!cachedTrainData);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
-  const [activeCategory, setActiveCategory] = useState<'ALL' | 'REGULAR' | 'NON_DAILY' | 'STANDARDS' | 'CUSTOM'>('ALL');
-  
+  const [activeCategory, setActiveCategory] = useState<TrainPickerCategory>(initialCategory || 'ALL');
+
   const [regularLinks, setRegularLinks] = useState<TrainPickerItem[]>(cachedTrainData?.regular_links || []);
+  const [singleTrains, setSingleTrains] = useState<TrainPickerItem[]>(cachedTrainData?.single_trains || []);
   const [nonDailyTrains, setNonDailyTrains] = useState<TrainPickerItem[]>(cachedTrainData?.non_daily_trains || []);
   const [standardDuties, setStandardDuties] = useState<TrainPickerItem[]>(cachedTrainData?.standard_duties || DEFAULT_STANDARD_DUTIES);
 
-  // Selected item state
+  // Selected item & Date range state (supports From Date -> To Date for Leaves/Rest)
   const [selectedItem, setSelectedItem] = useState<TrainPickerItem | null>(null);
+  const [fromDate, setFromDate] = useState(date || '');
+  const [toDate, setToDate] = useState(date || '');
   const [customTrainOut, setCustomTrainOut] = useState('');
   const [customTrainReturn, setCustomTrainReturn] = useState('');
   const [customFrom, setCustomFrom] = useState('GNT');
@@ -131,17 +166,19 @@ export default function TrainPickerModal({
     return authToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '') : '');
   }, [authToken]);
 
-  // Load train list on mount / open
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg('');
     setSelectedItem(null);
     setCustomRemarks('');
     setSearchQuery('');
-    setActiveCategory('ALL');
+    setActiveCategory(initialCategory || 'ALL');
+    setFromDate(date || '');
+    setToDate(date || '');
 
     if (cachedTrainData) {
       setRegularLinks(cachedTrainData.regular_links);
+      setSingleTrains(cachedTrainData.single_trains || []);
       setNonDailyTrains(cachedTrainData.non_daily_trains);
       setStandardDuties(cachedTrainData.standard_duties);
       setLoading(false);
@@ -161,6 +198,7 @@ export default function TrainPickerModal({
         .then(data => {
           if (data) {
             setRegularLinks(data.regular_links || []);
+            setSingleTrains(data.single_trains || []);
             setNonDailyTrains(data.non_daily_trains || []);
             setStandardDuties(data.standard_duties || DEFAULT_STANDARD_DUTIES);
           }
@@ -178,9 +216,8 @@ export default function TrainPickerModal({
     } else {
       setLoading(false);
     }
-  }, [isOpen]);
+  }, [isOpen, date, initialCategory, effectiveAuthToken]);
 
-  // Format date display
   const dateFormatted = useMemo(() => {
     if (!date) return '';
     try {
@@ -193,21 +230,39 @@ export default function TrainPickerModal({
     }
   }, [date]);
 
-  // Combined and filtered trains
+  const leaveDayCount = useMemo(() => {
+    if (!fromDate) return 1;
+    const endD = (toDate && toDate >= fromDate) ? toDate : fromDate;
+    try {
+      const d1 = new Date(fromDate + 'T12:00:00');
+      const d2 = new Date(endD + 'T12:00:00');
+      const diff = Math.round((d2.getTime() - d1.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+      return Math.max(1, diff);
+    } catch {
+      return 1;
+    }
+  }, [fromDate, toDate]);
+
+  const isDateRangeStatusSelected = Boolean(
+    selectedItem && ['LEAVE', 'SICK', 'CR', 'REST', 'OD', 'ABSENT', 'AVAILABLE'].includes(selectedItem.type)
+  );
+
+  // Combined and filtered items across ALL categories (no artificial truncation)
   const filteredItems = useMemo(() => {
     let pool: TrainPickerItem[] = [];
 
     if (activeCategory === 'ALL') {
-      // Put standard leave/rest/status options first so searches like "cl", "leave", "rest" are never cut off by slice(0, 100)
       pool = searchQuery.trim()
-        ? [...standardDuties, ...regularLinks, ...nonDailyTrains]
-        : [...regularLinks, ...nonDailyTrains];
-    } else if (activeCategory === 'REGULAR') {
-      pool = regularLinks;
-    } else if (activeCategory === 'NON_DAILY') {
-      pool = nonDailyTrains;
+        ? [...standardDuties, ...regularLinks, ...singleTrains, ...nonDailyTrains]
+        : [...regularLinks, ...singleTrains, ...nonDailyTrains];
     } else if (activeCategory === 'STANDARDS') {
       pool = standardDuties;
+    } else if (activeCategory === 'REGULAR') {
+      pool = regularLinks;
+    } else if (activeCategory === 'SINGLE_TRAINS') {
+      pool = singleTrains;
+    } else if (activeCategory === 'NON_DAILY') {
+      pool = nonDailyTrains;
     }
 
     const q = searchQuery.trim().toLowerCase();
@@ -220,6 +275,7 @@ export default function TrainPickerModal({
       const linkNum = String(item.link_number || '');
       const fromStn = (item.from_station || '').toLowerCase();
       const toStn = (item.to_station || '').toLowerCase();
+      const routeDisp = (item.route_display || '').toLowerCase();
       const label = (item.label || '').toLowerCase();
       const searchKey = (item.search_key || '').toLowerCase();
 
@@ -230,13 +286,17 @@ export default function TrainPickerModal({
         linkNum === q ||
         fromStn.includes(q) ||
         toStn.includes(q) ||
+        routeDisp.includes(q) ||
         label.includes(q) ||
         searchKey.includes(q)
       );
     });
-  }, [activeCategory, regularLinks, nonDailyTrains, standardDuties, searchQuery]);
+  }, [activeCategory, regularLinks, singleTrains, nonDailyTrains, standardDuties, searchQuery]);
 
-  // Handle Save
+  const quickLeaveButtons = useMemo(() => {
+    return QUICK_LEAVE_IDS.map(id => standardDuties.find(s => s.id === id)).filter(Boolean) as TrainPickerItem[];
+  }, [standardDuties]);
+
   const handleSave = async () => {
     if (activeCategory === 'CUSTOM') {
       if (!customTrainOut.trim()) {
@@ -244,7 +304,12 @@ export default function TrainPickerModal({
         return;
       }
     } else if (!selectedItem) {
-      setErrorMsg('Please select a train or duty from the list below.');
+      setErrorMsg('Please select a train, leave, or duty option.');
+      return;
+    }
+
+    if (isDateRangeStatusSelected && fromDate && toDate && toDate < fromDate) {
+      setErrorMsg('To Date cannot be earlier than From Date.');
       return;
     }
 
@@ -252,9 +317,14 @@ export default function TrainPickerModal({
     setErrorMsg('');
 
     try {
-      let payload: any = {
+      const effectiveFrom = isDateRangeStatusSelected ? (fromDate || date) : date;
+      const effectiveTo = isDateRangeStatusSelected ? ((toDate && toDate >= effectiveFrom) ? toDate : effectiveFrom) : effectiveFrom;
+
+      const payload: any = {
         staff_id: parseInt(String(staffId), 10),
-        date: date
+        date: effectiveFrom,
+        from_date: effectiveFrom,
+        to_date: effectiveTo
       };
 
       if (activeCategory === 'CUSTOM') {
@@ -309,13 +379,13 @@ export default function TrainPickerModal({
       style={{
         position: 'fixed',
         inset: 0,
-        backgroundColor: 'rgba(0, 0, 0, 0.78)',
-        backdropFilter: 'blur(5px)',
+        backgroundColor: 'rgba(6, 7, 10, 0.82)',
+        backdropFilter: 'blur(6px)',
         zIndex: 99999,
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '16px'
+        padding: '14px'
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -325,35 +395,35 @@ export default function TrainPickerModal({
         className="train-picker-modal"
         style={{
           width: '100%',
-          maxWidth: '820px',
+          maxWidth: '880px',
           maxHeight: '92vh',
-          backgroundColor: '#131418',
+          backgroundColor: '#121318',
           color: '#f3f4f6',
           border: '1.5px solid rgba(212, 161, 92, 0.5)',
-          borderRadius: '16px',
-          boxShadow: '0 25px 60px rgba(0, 0, 0, 0.8), 0 0 35px rgba(212, 161, 92, 0.15)',
+          borderRadius: '18px',
+          boxShadow: '0 28px 70px rgba(0, 0, 0, 0.85), 0 0 40px rgba(212, 161, 92, 0.14)',
           display: 'flex',
           flexDirection: 'column',
-          overflow: 'hidden',
-          animation: 'fadeInModal 0.2s cubic-bezier(0.16, 1, 0.3, 1)'
+          overflow: 'hidden'
         }}
       >
         {/* Header */}
         <div
           style={{
-            padding: '18px 24px',
-            background: 'linear-gradient(135deg, rgba(30, 32, 40, 0.95), rgba(20, 21, 26, 0.95))',
+            padding: '16px 22px',
+            background: 'linear-gradient(135deg, rgba(28, 30, 38, 0.98), rgba(18, 19, 24, 0.98))',
             borderBottom: '1px solid rgba(255, 255, 255, 0.08)',
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'flex-start'
+            alignItems: 'flex-start',
+            gap: '12px'
           }}
         >
           <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-              <span style={{ fontSize: '1.4rem' }}>🚆</span>
-              <h2 style={{ margin: 0, fontSize: '1.25rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '-0.01em' }}>
-                Select Worked Train &amp; Duty
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+              <span style={{ fontSize: '1.35rem' }}>🚆</span>
+              <h2 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '-0.01em' }}>
+                Select Worked Train, Leave or Duty
               </h2>
               {isAdmin && (
                 <span
@@ -372,22 +442,22 @@ export default function TrainPickerModal({
               )}
             </div>
 
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '6px', alignItems: 'center', fontSize: '0.82rem', color: '#9ca3af' }}>
-              <span>
-                Employee: <strong style={{ color: '#ffffff' }}>{staffName}</strong> {pfNo ? `(PF: ${pfNo})` : ''}
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginTop: '7px', alignItems: 'center', fontSize: '0.8rem', color: '#9ca3af' }}>
+              <span style={{ background: 'rgba(255,255,255,0.05)', padding: '2px 8px', borderRadius: '6px', border: '1px solid rgba(255,255,255,0.08)' }}>
+                👤 <strong style={{ color: '#ffffff' }}>{staffName}</strong> {pfNo ? `(${pfNo})` : ''}
               </span>
               {designation && (
-                <span style={{ color: '#d4a15c', fontWeight: 600 }}>• {designation}</span>
+                <span style={{ background: 'rgba(212,161,92,0.12)', color: '#fbbf24', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', border: '1px solid rgba(212,161,92,0.28)' }}>
+                  {designation}
+                </span>
               )}
-              <span>•</span>
-              <span style={{ color: '#38bdf8', fontWeight: 700 }}>
+              <span style={{ background: 'rgba(56,189,248,0.12)', color: '#38bdf8', fontWeight: 700, padding: '2px 8px', borderRadius: '6px', border: '1px solid rgba(56,189,248,0.28)' }}>
                 📅 {dateFormatted || date}
               </span>
               {currentDuty && (
-                <>
-                  <span>•</span>
-                  <span>Current: <span style={{ color: '#a78bfa' }}>{currentDuty}</span></span>
-                </>
+                <span style={{ background: 'rgba(167,139,250,0.12)', color: '#c4b5fd', padding: '2px 8px', borderRadius: '6px', border: '1px solid rgba(167,139,250,0.25)' }}>
+                  Current: <strong>{currentDuty}</strong>
+                </span>
               )}
             </div>
           </div>
@@ -397,17 +467,17 @@ export default function TrainPickerModal({
             onClick={onClose}
             style={{
               background: 'rgba(255, 255, 255, 0.06)',
-              border: '1px solid rgba(255, 255, 255, 0.12)',
-              color: '#9ca3af',
-              fontSize: '1.1rem',
-              width: '32px',
-              height: '32px',
-              borderRadius: '8px',
+              border: '1px solid rgba(255, 255, 255, 0.14)',
+              color: '#d1d5db',
+              fontSize: '1rem',
+              width: '34px',
+              height: '34px',
+              borderRadius: '9px',
               cursor: 'pointer',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              transition: 'all 0.15s ease'
+              flexShrink: 0
             }}
             title="Close"
           >
@@ -415,9 +485,9 @@ export default function TrainPickerModal({
           </button>
         </div>
 
-        {/* Search Bar & Category Filters */}
-        <div style={{ padding: '14px 24px', background: 'rgba(20, 21, 26, 0.6)', borderBottom: '1px solid rgba(255, 255, 255, 0.06)' }}>
-          <div style={{ position: 'relative', marginBottom: '12px' }}>
+        {/* Search Bar + Category Navigation + Quick Leave Strip */}
+        <div style={{ padding: '12px 22px', background: 'rgba(20, 21, 27, 0.85)', borderBottom: '1px solid rgba(255, 255, 255, 0.07)' }}>
+          <div style={{ position: 'relative', marginBottom: '10px' }}>
             <span
               style={{
                 position: 'absolute',
@@ -425,7 +495,7 @@ export default function TrainPickerModal({
                 top: '50%',
                 transform: 'translateY(-50%)',
                 color: '#d4a15c',
-                fontSize: '1rem',
+                fontSize: '0.95rem',
                 pointerEvents: 'none'
               }}
             >
@@ -436,17 +506,16 @@ export default function TrainPickerModal({
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search by train, station, or leave/status (e.g. 12734, CL, LAP, SICK, CR, OD, REST, GNT)..."
+              placeholder="Search any train number, station, link, or leave (e.g. 12734, 17261, TPTY, VSKP, CL, LAP, SICK)..."
               style={{
                 width: '100%',
-                padding: '10px 40px 10px 40px',
-                background: 'rgba(0, 0, 0, 0.45)',
-                border: '1.5px solid rgba(212, 161, 92, 0.35)',
+                padding: '10px 38px 10px 40px',
+                background: 'rgba(0, 0, 0, 0.5)',
+                border: '1.5px solid rgba(212, 161, 92, 0.38)',
                 borderRadius: '10px',
                 color: '#ffffff',
-                fontSize: '0.92rem',
-                outline: 'none',
-                boxShadow: 'inset 0 2px 4px rgba(0, 0, 0, 0.4)'
+                fontSize: '0.9rem',
+                outline: 'none'
               }}
             />
             {searchQuery && (
@@ -470,32 +539,40 @@ export default function TrainPickerModal({
             )}
           </div>
 
-          {/* Quick Filter Tabs */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+          {/* Primary Filter Tabs */}
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px', marginBottom: '10px' }}>
             {[
-              { id: 'ALL', label: '🌟 All Trains & Options' },
-              { id: 'STANDARDS', label: `📝 Leave / Rest / Status (${standardDuties.length})` },
-              { id: 'REGULAR', label: `🚆 Regular Links (${regularLinks.length})` },
+              { id: 'ALL', label: `🌟 All Trains (${regularLinks.length + singleTrains.length + nonDailyTrains.length})` },
+              { id: 'STANDARDS', label: `🏖️ Leave / Rest (From–To)`, accent: 'emerald' },
+              { id: 'REGULAR', label: `🚆 Cyclic Links (${regularLinks.length})` },
+              { id: 'SINGLE_TRAINS', label: `🎫 Single Trains (${singleTrains.length})` },
               { id: 'NON_DAILY', label: `⚡ Non-Daily (${nonDailyTrains.length})` },
               { id: 'CUSTOM', label: '✏️ Custom Train No' }
-            ].map((tab) => {
+            ].map((tab: any) => {
               const isActive = activeCategory === tab.id;
+              const isLeaveTab = tab.accent === 'emerald';
               return (
                 <button
                   key={tab.id}
                   type="button"
                   onClick={() => {
-                    setActiveCategory(tab.id as any);
+                    setActiveCategory(tab.id as TrainPickerCategory);
                     if (tab.id === 'CUSTOM') setSelectedItem(null);
                   }}
                   style={{
-                    padding: '5px 12px',
+                    padding: '6px 12px',
                     fontSize: '0.78rem',
-                    fontWeight: isActive ? 800 : 500,
+                    fontWeight: isActive || isLeaveTab ? 800 : 600,
                     borderRadius: '8px',
-                    border: isActive ? '1px solid #d4a15c' : '1px solid rgba(255, 255, 255, 0.1)',
-                    background: isActive ? 'rgba(212, 161, 92, 0.22)' : 'rgba(255, 255, 255, 0.03)',
-                    color: isActive ? '#fbbf24' : '#9ca3af',
+                    border: isActive
+                      ? (isLeaveTab ? '1.5px solid #10b981' : '1.5px solid #d4a15c')
+                      : (isLeaveTab ? '1px solid rgba(16, 185, 129, 0.45)' : '1px solid rgba(255, 255, 255, 0.1)'),
+                    background: isActive
+                      ? (isLeaveTab ? 'rgba(16, 185, 129, 0.22)' : 'rgba(212, 161, 92, 0.22)')
+                      : (isLeaveTab ? 'rgba(16, 185, 129, 0.1)' : 'rgba(255, 255, 255, 0.03)'),
+                    color: isActive
+                      ? (isLeaveTab ? '#34d399' : '#fbbf24')
+                      : (isLeaveTab ? '#6ee7b7' : '#9ca3af'),
                     cursor: 'pointer',
                     transition: 'all 0.15s ease'
                   }}
@@ -505,13 +582,65 @@ export default function TrainPickerModal({
               );
             })}
           </div>
+
+          {/* Instant 1-Click Quick Leave / Rest Bar (always reachable without scrolling) */}
+          {activeCategory !== 'CUSTOM' && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', padding: '7px 10px', borderRadius: '9px', background: 'rgba(16, 185, 129, 0.06)', border: '1px solid rgba(16, 185, 129, 0.22)' }}>
+              <span style={{ fontSize: '0.73rem', fontWeight: 800, color: '#34d399', marginRight: '2px' }}>
+                🏖️ Quick Leave / Rest:
+              </span>
+              {quickLeaveButtons.map(qItem => {
+                const isSel = selectedItem?.id === qItem.id;
+                const code = qItem.leave_type || qItem.type;
+                return (
+                  <button
+                    key={qItem.id}
+                    type="button"
+                    onClick={() => setSelectedItem(qItem)}
+                    style={{
+                      padding: '3px 9px',
+                      fontSize: '0.73rem',
+                      fontWeight: 800,
+                      borderRadius: '6px',
+                      cursor: 'pointer',
+                      border: isSel ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.14)',
+                      background: isSel ? 'rgba(212,161,92,0.28)' : 'rgba(0,0,0,0.35)',
+                      color: isSel ? '#fbbf24' : '#e5e7eb'
+                    }}
+                  >
+                    {code}
+                  </button>
+                );
+              })}
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveCategory('STANDARDS');
+                  if (!selectedItem && quickLeaveButtons[0]) setSelectedItem(quickLeaveButtons[0]);
+                }}
+                style={{
+                  marginLeft: 'auto',
+                  padding: '3px 9px',
+                  fontSize: '0.72rem',
+                  fontWeight: 700,
+                  borderRadius: '6px',
+                  border: '1px solid rgba(16, 185, 129, 0.4)',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  color: '#6ee7b7',
+                  cursor: 'pointer'
+                }}
+              >
+                📅 Multi-Day / All Leave Types →
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Error Alert */}
         {errorMsg && (
           <div
             style={{
-              padding: '10px 20px',
+              padding: '10px 22px',
               background: 'rgba(239, 68, 68, 0.15)',
               borderBottom: '1px solid rgba(239, 68, 68, 0.35)',
               color: '#f87171',
@@ -526,21 +655,20 @@ export default function TrainPickerModal({
           </div>
         )}
 
-        {/* Content Body */}
-        <div style={{ flex: '1 1 auto', overflowY: 'auto', padding: '16px 24px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        {/* Scrollable Content */}
+        <div style={{ flex: '1 1 auto', overflowY: 'auto', padding: '14px 22px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
           {loading ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: '#9ca3af' }}>
               <div className="spinner" style={{ margin: '0 auto 12px auto' }}></div>
-              <span>Loading official train schedules and links...</span>
+              <span>Loading all official train links & schedules...</span>
             </div>
           ) : activeCategory === 'CUSTOM' ? (
-            /* Custom Train Form */
             <div
               style={{
                 background: 'rgba(255, 255, 255, 0.02)',
                 border: '1px solid rgba(212, 161, 92, 0.3)',
                 borderRadius: '12px',
-                padding: '20px',
+                padding: '18px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '14px'
@@ -550,7 +678,7 @@ export default function TrainPickerModal({
                 ✏️ Enter Special / Unscheduled Train Details
               </div>
               <p style={{ margin: 0, fontSize: '0.8rem', color: '#9ca3af' }}>
-                Use this option if you worked a special train, election duty, pilot movement, or unscheduled train not listed in the standard rotation.
+                Enter any train number manually if it is a special train, election special, pilot run, or unscheduled duty.
               </p>
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
@@ -566,8 +694,8 @@ export default function TrainPickerModal({
                     style={{
                       width: '100%',
                       padding: '8px 12px',
-                      background: 'rgba(0, 0, 0, 0.4)',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      background: 'rgba(0, 0, 0, 0.45)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
                       borderRadius: '8px',
                       color: '#ffffff',
                       fontSize: '0.88rem'
@@ -586,8 +714,8 @@ export default function TrainPickerModal({
                     style={{
                       width: '100%',
                       padding: '8px 12px',
-                      background: 'rgba(0, 0, 0, 0.4)',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      background: 'rgba(0, 0, 0, 0.45)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
                       borderRadius: '8px',
                       color: '#ffffff',
                       fontSize: '0.88rem'
@@ -609,8 +737,8 @@ export default function TrainPickerModal({
                     style={{
                       width: '100%',
                       padding: '8px 12px',
-                      background: 'rgba(0, 0, 0, 0.4)',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      background: 'rgba(0, 0, 0, 0.45)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
                       borderRadius: '8px',
                       color: '#ffffff',
                       fontSize: '0.88rem'
@@ -629,8 +757,8 @@ export default function TrainPickerModal({
                     style={{
                       width: '100%',
                       padding: '8px 12px',
-                      background: 'rgba(0, 0, 0, 0.4)',
-                      border: '1px solid rgba(255, 255, 255, 0.15)',
+                      background: 'rgba(0, 0, 0, 0.45)',
+                      border: '1px solid rgba(255, 255, 255, 0.16)',
                       borderRadius: '8px',
                       color: '#ffffff',
                       fontSize: '0.88rem'
@@ -641,7 +769,7 @@ export default function TrainPickerModal({
 
               <div>
                 <label style={{ display: 'block', fontSize: '0.78rem', color: '#9ca3af', marginBottom: '4px' }}>
-                  Duty Remarks / Note (Will show in TA &amp; Audit Logs)
+                  Duty Remarks / Note (Shows in TA, NDA & Audit Log)
                 </label>
                 <input
                   type="text"
@@ -651,8 +779,8 @@ export default function TrainPickerModal({
                   style={{
                     width: '100%',
                     padding: '8px 12px',
-                    background: 'rgba(0, 0, 0, 0.4)',
-                    border: '1px solid rgba(255, 255, 255, 0.15)',
+                    background: 'rgba(0, 0, 0, 0.45)',
+                    border: '1px solid rgba(255, 255, 255, 0.16)',
                     borderRadius: '8px',
                     color: '#ffffff',
                     fontSize: '0.88rem'
@@ -668,113 +796,48 @@ export default function TrainPickerModal({
                 <button
                   type="button"
                   className="btn"
-                  onClick={() => setActiveCategory('CUSTOM')}
+                  onClick={() => {
+                    setCustomTrainOut(searchQuery.trim());
+                    setActiveCategory('CUSTOM');
+                  }}
                   style={{
                     background: 'rgba(212, 161, 92, 0.18)',
                     color: '#fbbf24',
                     border: '1px solid rgba(212, 161, 92, 0.4)',
-                    padding: '6px 14px',
+                    padding: '7px 14px',
                     borderRadius: '8px',
                     fontSize: '0.82rem',
                     cursor: 'pointer'
                   }}
                 >
-                  ✏️ Enter As Custom Train Number
+                  ✏️ Enter "{searchQuery.trim() || 'Train'}" as Custom Train
                 </button>
               </div>
             </div>
           ) : (
             <>
-              {/* Quick Leave, Rest & Non-Train Status Section (always visible on All Trains & Options) */}
-              {activeCategory === 'ALL' && !searchQuery.trim() && standardDuties.length > 0 && (
-                <div
-                  style={{
-                    background: 'rgba(255, 255, 255, 0.02)',
-                    border: '1px solid rgba(212, 161, 92, 0.3)',
-                    borderRadius: '12px',
-                    padding: '10px 12px',
-                    marginBottom: '4px'
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-                    <span style={{ fontSize: '0.78rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '0.02em' }}>
-                      📝 Quick Leave, Rest &amp; Duty Status
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setActiveCategory('STANDARDS')}
-                      style={{
-                        background: 'transparent',
-                        border: 'none',
-                        color: '#38bdf8',
-                        fontSize: '0.74rem',
-                        fontWeight: 700,
-                        cursor: 'pointer'
-                      }}
-                    >
-                      View full descriptions ({standardDuties.length}) →
-                    </button>
-                  </div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(175px, 1fr))', gap: '6px' }}>
-                    {standardDuties.map((item) => {
-                      const isSelected = selectedItem?.id === item.id;
-                      const meta = STANDARD_STATUS_META[item.type] || STANDARD_STATUS_META.LEAVE;
-                      const badgeCode = item.leave_type || meta.shortCode;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => setSelectedItem(item)}
-                          style={{
-                            textAlign: 'left',
-                            padding: '7px 10px',
-                            borderRadius: '8px',
-                            border: isSelected ? '1.5px solid #fbbf24' : `1px solid ${meta.border}`,
-                            background: isSelected ? 'rgba(212, 161, 92, 0.22)' : meta.bg,
-                            color: isSelected ? '#fbbf24' : '#e5e7eb',
-                            fontSize: '0.76rem',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'space-between',
-                            gap: '6px',
-                            boxShadow: isSelected ? '0 0 12px rgba(212, 161, 92, 0.28)' : 'none'
-                          }}
-                        >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                            {item.label}
-                          </span>
-                          <span
-                            style={{
-                              fontSize: '0.65rem',
-                              fontWeight: 800,
-                              padding: '1px 5px',
-                              borderRadius: '4px',
-                              background: 'rgba(0, 0, 0, 0.35)',
-                              color: meta.color,
-                              flexShrink: 0
-                            }}
-                          >
-                            {badgeCode}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '0.74rem', color: '#9ca3af', paddingBottom: '2px' }}>
+                <span>
+                  Showing <strong style={{ color: '#e5e7eb' }}>{filteredItems.length}</strong> option{filteredItems.length === 1 ? '' : 's'}
+                </span>
+                {activeCategory === 'STANDARDS' && (
+                  <span style={{ color: '#34d399', fontWeight: 700 }}>
+                    Select any Leave / Rest type below to set From Date & To Date
+                  </span>
+                )}
+              </div>
 
-              {/* Train / Duty Cards Grid */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(360px, 1fr))', gap: '8px' }}>
-                {filteredItems.slice(0, 120).map((item) => {
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '8px' }}>
+                {filteredItems.map((item) => {
                   const isSelected = selectedItem?.id === item.id;
                   const isNonDaily = item.type === 'NON_DAILY';
+                  const isSingleTrain = item.type === 'CUSTOM_TRAIN';
                   const statusMeta = STANDARD_STATUS_META[item.type];
                   const isStandardStatus = Boolean(statusMeta);
+                  const routeLabel = formatRouteFallback(item);
 
                   let borderCol = 'rgba(255, 255, 255, 0.08)';
-                  let bgCol = 'rgba(255, 255, 255, 0.02)';
+                  let bgCol = 'rgba(255, 255, 255, 0.025)';
 
                   if (isSelected) {
                     borderCol = '#fbbf24';
@@ -783,7 +846,9 @@ export default function TrainPickerModal({
                     borderCol = statusMeta.border;
                     bgCol = statusMeta.bg;
                   } else if (isNonDaily) {
-                    borderCol = 'rgba(245, 158, 11, 0.3)';
+                    borderCol = 'rgba(245, 158, 11, 0.28)';
+                  } else if (isSingleTrain) {
+                    borderCol = 'rgba(56, 189, 248, 0.24)';
                   }
 
                   return (
@@ -793,22 +858,23 @@ export default function TrainPickerModal({
                       style={{
                         border: `1.5px solid ${borderCol}`,
                         background: bgCol,
-                        borderRadius: '10px',
-                        padding: '10px 14px',
+                        borderRadius: '11px',
+                        padding: '10px 13px',
                         cursor: 'pointer',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: '4px',
+                        gap: '6px',
                         transition: 'all 0.15s ease',
-                        boxShadow: isSelected ? '0 0 15px rgba(212, 161, 92, 0.25)' : 'none'
+                        boxShadow: isSelected ? '0 0 15px rgba(212, 161, 92, 0.28)' : 'none'
                       }}
                     >
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
                           <span
                             style={{
                               fontWeight: 800,
-                              fontSize: '0.96rem',
+                              fontSize: '0.94rem',
+                              fontVariantNumeric: 'tabular-nums',
                               color: isSelected ? '#fbbf24' : '#ffffff'
                             }}
                           >
@@ -816,13 +882,14 @@ export default function TrainPickerModal({
                               ? (item.label || item.type)
                               : `Tr. ${item.train_numbers || item.train_out || '---'}`}
                           </span>
+
                           {isStandardStatus && statusMeta && (
                             <span
                               style={{
-                                fontSize: '0.68rem',
+                                fontSize: '0.66rem',
                                 fontWeight: 800,
-                                padding: '1px 6px',
-                                borderRadius: '4px',
+                                padding: '2px 6px',
+                                borderRadius: '5px',
                                 background: 'rgba(0, 0, 0, 0.35)',
                                 color: statusMeta.color,
                                 border: `1px solid ${statusMeta.border}`
@@ -831,34 +898,70 @@ export default function TrainPickerModal({
                               {item.leave_type || statusMeta.shortCode}
                             </span>
                           )}
+
                           {item.link_number && (
-                            <span
-                              style={{
-                                fontSize: '0.7rem',
-                                fontWeight: 800,
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                background: item.category_id === 1 ? 'rgba(56, 189, 248, 0.18)' : 'rgba(168, 85, 247, 0.18)',
-                                color: item.category_id === 1 ? '#38bdf8' : '#c084fc',
-                                border: item.category_id === 1 ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid rgba(168, 85, 247, 0.4)'
-                              }}
-                            >
-                              {item.category_id === 1 ? 'COR' : 'SL'} #{item.link_number}
-                            </span>
-                          )}
-                          {isNonDaily && (
                             <span
                               style={{
                                 fontSize: '0.68rem',
                                 fontWeight: 800,
-                                padding: '1px 6px',
-                                borderRadius: '4px',
-                                background: item.total_days === 3 ? 'rgba(236, 72, 153, 0.2)' : 'rgba(245, 158, 11, 0.2)',
-                                color: item.total_days === 3 ? '#f472b6' : '#fbbf24',
-                                border: item.total_days === 3 ? '1px solid rgba(236, 72, 153, 0.4)' : '1px solid rgba(245, 158, 11, 0.4)'
+                                padding: '2px 7px',
+                                borderRadius: '5px',
+                                background: item.category_id === 1
+                                  ? 'rgba(56, 189, 248, 0.16)'
+                                  : (item.category_id === 3 ? 'rgba(20, 184, 166, 0.16)' : 'rgba(168, 85, 247, 0.16)'),
+                                color: item.category_id === 1 ? '#38bdf8' : (item.category_id === 3 ? '#2dd4bf' : '#c084fc'),
+                                border: `1px solid ${item.category_id === 1 ? 'rgba(56, 189, 248, 0.38)' : (item.category_id === 3 ? 'rgba(20, 184, 166, 0.38)' : 'rgba(168, 85, 247, 0.38)')}`
                               }}
                             >
-                              {item.total_days === 3 ? '🌟 3-Day Link' : '⚡ 2-Day Link'}
+                              {item.category_id === 1 ? 'COR' : (item.category_id === 3 ? '3D' : 'SL')} #{item.link_number}
+                            </span>
+                          )}
+
+                          {isSingleTrain && (
+                            <span
+                              style={{
+                                fontSize: '0.66rem',
+                                fontWeight: 700,
+                                padding: '2px 7px',
+                                borderRadius: '5px',
+                                background: 'rgba(56, 189, 248, 0.12)',
+                                color: '#7dd3fc',
+                                border: '1px solid rgba(56, 189, 248, 0.3)'
+                              }}
+                            >
+                              Single Train
+                            </span>
+                          )}
+
+                          {isNonDaily && (
+                            <span
+                              style={{
+                                fontSize: '0.66rem',
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: '5px',
+                                background: item.total_days === 3 ? 'rgba(236, 72, 153, 0.18)' : 'rgba(245, 158, 11, 0.18)',
+                                color: item.total_days === 3 ? '#f472b6' : '#fbbf24',
+                                border: `1px solid ${item.total_days === 3 ? 'rgba(236, 72, 153, 0.4)' : 'rgba(245, 158, 11, 0.4)'}`
+                              }}
+                            >
+                              {item.total_days === 3 ? '3-Day Non-Daily' : '2-Day Non-Daily'}
+                            </span>
+                          )}
+
+                          {item.coaches && !isStandardStatus && (
+                            <span
+                              style={{
+                                fontSize: '0.65rem',
+                                fontWeight: 700,
+                                padding: '1px 6px',
+                                borderRadius: '4px',
+                                background: 'rgba(255,255,255,0.06)',
+                                color: '#cbd5e1',
+                                border: '1px solid rgba(255,255,255,0.1)'
+                              }}
+                            >
+                              {item.coaches}
                             </span>
                           )}
                         </div>
@@ -883,26 +986,25 @@ export default function TrainPickerModal({
                         </div>
                       </div>
 
-                      {/* Route & Timings OR Status Description */}
                       {isStandardStatus && statusMeta ? (
                         <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
                           {statusMeta.subtitle}
                         </div>
                       ) : (
-                        <div style={{ fontSize: '0.76rem', color: '#9ca3af', display: 'flex', justifyContent: 'space-between' }}>
-                          <span>
-                            {item.from_station || 'GNT'} ➔ {item.to_station || 'HQ'}
+                        <div style={{ fontSize: '0.77rem', color: '#cbd5e1', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontWeight: 600 }}>
+                            📍 {routeLabel}
                           </span>
-                          {item.dep_time && (
-                            <span style={{ color: '#d1d5db' }}>
-                              DEP: {item.dep_time} {item.arr_time ? `• ARR: ${item.arr_time}` : ''}
+                          {(item.dep_time || item.arr_time) && (
+                            <span style={{ color: '#e2e8f0', background: 'rgba(0,0,0,0.35)', padding: '2px 7px', borderRadius: '5px', fontSize: '0.72rem', fontVariantNumeric: 'tabular-nums' }}>
+                              🕒 {item.dep_time || '--:--'}{item.arr_time ? ` ➔ ${item.arr_time}` : ''}
                             </span>
                           )}
                         </div>
                       )}
 
                       {item.day_of_week && (
-                        <div style={{ fontSize: '0.72rem', color: '#d4a15c', fontWeight: 600 }}>
+                        <div style={{ fontSize: '0.71rem', color: '#d4a15c', fontWeight: 600 }}>
                           Runs: {item.day_of_week}
                         </div>
                       )}
@@ -914,26 +1016,94 @@ export default function TrainPickerModal({
           )}
         </div>
 
-        {/* Pinned Selected Item Confirmation Box */}
+        {/* Pinned Selection & Leave From/To Date Range Panel */}
         {selectedItem && (
           <div
             style={{
-              padding: '10px 24px',
-              background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.14), rgba(20, 21, 26, 0.96))',
+              padding: '12px 22px',
+              background: 'linear-gradient(135deg, rgba(212, 161, 92, 0.14), rgba(18, 19, 24, 0.98))',
               borderTop: '1px solid rgba(212, 161, 92, 0.45)',
               display: 'flex',
               flexDirection: 'column',
-              gap: '6px'
+              gap: '8px'
             }}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span style={{ fontSize: '0.84rem', color: '#fbbf24', fontWeight: 800 }}>
-                Selected Duty: {selectedItem.label || selectedItem.train_numbers}
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+              <span style={{ fontSize: '0.85rem', color: '#fbbf24', fontWeight: 800 }}>
+                Selected: {selectedItem.label || selectedItem.train_numbers}
               </span>
               <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
-                Ready to confirm
+                {isDateRangeStatusSelected
+                  ? `Applying for ${leaveDayCount} day${leaveDayCount > 1 ? 's' : ''}`
+                  : `Ready to save for ${dateFormatted || date}`}
               </span>
             </div>
+
+            {isDateRangeStatusSelected && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '12px',
+                  flexWrap: 'wrap',
+                  padding: '8px 12px',
+                  borderRadius: '8px',
+                  background: 'rgba(16, 185, 129, 0.08)',
+                  border: '1px solid rgba(16, 185, 129, 0.35)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#6ee7b7' }}>From Date:</label>
+                  <input
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFromDate(v);
+                      if (!toDate || toDate < v) setToDate(v);
+                    }}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      background: 'rgba(0,0,0,0.45)',
+                      color: '#fff',
+                      fontSize: '0.8rem'
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <label style={{ fontSize: '0.76rem', fontWeight: 700, color: '#6ee7b7' }}>To Date:</label>
+                  <input
+                    type="date"
+                    value={toDate}
+                    min={fromDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(255,255,255,0.2)',
+                      background: 'rgba(0,0,0,0.45)',
+                      color: '#fff',
+                      fontSize: '0.8rem'
+                    }}
+                  />
+                </div>
+                <span
+                  style={{
+                    marginLeft: 'auto',
+                    padding: '2px 8px',
+                    borderRadius: '999px',
+                    background: 'rgba(16, 185, 129, 0.2)',
+                    color: '#34d399',
+                    fontSize: '0.74rem',
+                    fontWeight: 800
+                  }}
+                >
+                  {leaveDayCount} Day{leaveDayCount > 1 ? 's' : ''}
+                </span>
+              </div>
+            )}
 
             <input
               type="text"
@@ -942,10 +1112,10 @@ export default function TrainPickerModal({
               placeholder="Optional note / reason / remarks for Muster, TA, NDA & Audit Log..."
               style={{
                 width: '100%',
-                padding: '6px 10px',
+                padding: '7px 10px',
                 background: 'rgba(0, 0, 0, 0.5)',
-                border: '1px solid rgba(255, 255, 255, 0.15)',
-                borderRadius: '6px',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
+                borderRadius: '7px',
                 color: '#ffffff',
                 fontSize: '0.8rem'
               }}
@@ -956,16 +1126,18 @@ export default function TrainPickerModal({
         {/* Footer Actions */}
         <div
           style={{
-            padding: '14px 24px',
-            background: 'linear-gradient(135deg, rgba(30, 32, 40, 0.95), rgba(20, 21, 26, 0.95))',
+            padding: '13px 22px',
+            background: 'linear-gradient(135deg, rgba(28, 30, 38, 0.98), rgba(18, 19, 24, 0.98))',
             borderTop: '1px solid rgba(255, 255, 255, 0.08)',
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'center'
+            alignItems: 'center',
+            gap: '12px',
+            flexWrap: 'wrap'
           }}
         >
-          <div style={{ fontSize: '0.75rem', color: '#9ca3af' }}>
-            Edits will sync across Daily Summary, TA, NDA, Diary, Returns, and record in Audit Logs.
+          <div style={{ fontSize: '0.74rem', color: '#9ca3af' }}>
+            Edits sync across Daily Summary, TA, NDA, Diary, Returns & Audit Logs.
           </div>
 
           <div style={{ display: 'flex', gap: '10px' }}>
@@ -977,7 +1149,7 @@ export default function TrainPickerModal({
                 padding: '8px 16px',
                 borderRadius: '8px',
                 background: 'rgba(255, 255, 255, 0.05)',
-                border: '1px solid rgba(255, 255, 255, 0.15)',
+                border: '1px solid rgba(255, 255, 255, 0.16)',
                 color: '#d1d5db',
                 fontSize: '0.85rem',
                 fontWeight: 600,

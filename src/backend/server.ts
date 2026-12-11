@@ -10328,64 +10328,251 @@ app.post('/api/duty/unassign-non-daily-train', requireAdmin, async (req, res) =>
 // ============================================================================
 app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
   try {
-    const links = await all(`
-      SELECT l.id, l.category_id, l.link_number, l.train_numbers, l.from_station, l.to_station, 
+    const { KNOWN_LINK_TRAIN_TIMINGS } = require('./ta_generator');
+    const rawLinks = await all(`
+      SELECT l.id, l.category_id, l.link_number, l.train_numbers, l.from_station, l.to_station,
+             l.coaches, l.set_type, l.is_rest, l.effective_from, l.effective_to,
              c.name as category_name
       FROM links l
       LEFT JOIN categories c ON l.category_id = c.id
-      WHERE (l.status = 'published' OR l.status IS NULL OR l.status = '') 
+      WHERE (l.status = 'published' OR l.status IS NULL OR l.status = '')
         AND (l.status != 'draft')
+        AND COALESCE(l.is_rest, 0) = 0
+        AND l.category_id IN (1, 2, 3)
         AND (l.link_set_id IS NULL OR l.link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
-      ORDER BY l.category_id, CAST(l.link_number AS SIGNED) ASC, l.link_number ASC
+      ORDER BY l.category_id ASC, CAST(l.link_number AS SIGNED) ASC, COALESCE(l.effective_from, '2000-01-01') DESC, l.id DESC
     `);
 
     const nonDaily = await all('SELECT * FROM non_daily_trains ORDER BY train_number ASC');
 
-    const regularItems = (links || []).map((l: any) => {
-      const trainParts = String(l.train_numbers || '').split(/[\/,]/).map((s: string) => s.trim()).filter(Boolean);
+    // Helpers to format clean stations & timings without "--" artifacts
+    const cleanStn = (s: any) => {
+      const v = String(s || '').trim().toUpperCase();
+      return (!v || v === '--' || v === '-' || v === '---') ? '' : v;
+    };
+
+    const formatCleanRoute = (fromStr: any, toStr: any, trainCodes: string[]) => {
+      const fParts = String(fromStr || '').split(/[\/,➔→\-]+/).map(cleanStn);
+      const tParts = String(toStr || '').split(/[\/,➔→\-]+/).map(cleanStn);
+      const segments: Array<{ from: string; to: string }> = [];
+
+      const count = Math.max(trainCodes.length, fParts.length, tParts.length);
+      for (let i = 0; i < count; i++) {
+        const code = trainCodes[i];
+        const info = code ? KNOWN_LINK_TRAIN_TIMINGS?.[code] : null;
+        const f = fParts[i] || info?.from || '';
+        const t = tParts[i] || info?.to || '';
+        if (f || t) {
+          segments.push({ from: f, to: t });
+        }
+      }
+
+      const chain: string[] = [];
+      for (const seg of segments) {
+        if (seg.from && (chain.length === 0 || chain[chain.length - 1] !== seg.from)) {
+          chain.push(seg.from);
+        }
+        if (seg.to && (chain.length === 0 || chain[chain.length - 1] !== seg.to)) {
+          chain.push(seg.to);
+        }
+      }
+      if (chain.length >= 2) {
+        return {
+          from: chain[0],
+          to: chain[chain.length - 1],
+          routeLabel: chain.join(' ➔ ')
+        };
+      }
+      if (chain.length === 1) {
+        return { from: chain[0], to: 'HQ', routeLabel: chain[0] };
+      }
+      return { from: 'GNT', to: 'HQ', routeLabel: 'GNT ➔ HQ' };
+    };
+
+    // Keep latest active definition per (category_id, link_number) so duplicate historical link versions don't clutter
+    const latestLinkMap = new Map<string, any>();
+    for (const l of (rawLinks || [])) {
+      const trRaw = String(l.train_numbers || '').trim();
+      if (!trRaw || /^(REST|OFF|NON[\s_-]*DAILY)$/i.test(trRaw)) continue;
+      const key = `${l.category_id}_${l.link_number}`;
+      if (!latestLinkMap.has(key)) {
+        latestLinkMap.set(key, l);
+      }
+    }
+
+    const regularItems: any[] = [];
+    const singleTrainMap = new Map<string, any>();
+
+    for (const l of latestLinkMap.values()) {
+      const trainParts = String(l.train_numbers || '')
+        .split(/[\/,]/)
+        .map((s: string) => s.trim())
+        .filter((s: string) => s && !/^(REST|OFF|NON[\s_-]*DAILY)$/i.test(s));
+      if (trainParts.length === 0) continue;
+
       const trainOut = trainParts[0] || '';
       const trainReturn = trainParts[1] || '';
-      const catLabel = l.category_id === 1 ? 'COR (AC Coaches)' : 'Sleeper (SL Coaches)';
-      return {
+      const route = formatCleanRoute(l.from_station, l.to_station, trainParts);
+      const firstInfo = KNOWN_LINK_TRAIN_TIMINGS?.[trainOut];
+      const lastInfo = KNOWN_LINK_TRAIN_TIMINGS?.[trainParts[trainParts.length - 1]];
+      const depTime = firstInfo?.dep || '';
+      const arrTime = (trainParts.length > 1 ? lastInfo?.arr : firstInfo?.arr) || '';
+      const catLabel = l.category_id === 1 ? 'COR (AC)' : (l.category_id === 3 ? '3-Day Set (SL)' : 'Sleeper (SL)');
+
+      regularItems.push({
         id: `link_${l.category_id}_${l.link_number}`,
         type: 'REGULAR_LINK',
         category_id: l.category_id,
         category_name: catLabel,
         link_number: l.link_number,
-        train_numbers: l.train_numbers || '',
+        coaches: l.coaches || (l.category_id === 1 ? 'AC' : 'SL'),
+        set_type: l.set_type || catLabel,
+        train_numbers: trainParts.join(' / '),
         train_out: trainOut,
         train_return: trainReturn,
-        from_station: l.from_station || 'GNT',
-        to_station: l.to_station || '',
-        dep_time: l.dep_time || '',
-        arr_time: l.arr_time || '',
-        label: `Link #${l.link_number} • Tr. ${l.train_numbers || '---'} (${l.from_station || 'GNT'} ➔ ${l.to_station || ''})`,
-        search_key: `${l.link_number} ${l.train_numbers} ${l.from_station} ${l.to_station} ${catLabel}`.toLowerCase()
-      };
-    });
+        from_station: route.from,
+        to_station: route.to,
+        route_display: route.routeLabel,
+        dep_time: depTime,
+        arr_time: arrTime,
+        label: `Tr. ${trainParts.join(' / ')} • ${catLabel} Link #${l.link_number}`,
+        search_key: `${l.link_number} ${trainParts.join(' ')} ${route.routeLabel} ${catLabel} ${l.coaches || ''}`.toLowerCase()
+      });
 
-    const nonDailyItems = (nonDaily || []).map((nd: any) => {
+      // Register every individual train leg in singleTrainMap so every train is individually selectable
+      trainParts.forEach((trCode: string, idx: number) => {
+        const cleanCode = trCode.replace(/^Tr\.?\s*/i, '').trim();
+        if (!cleanCode) return;
+        const tInfo = KNOWN_LINK_TRAIN_TIMINGS?.[cleanCode];
+        const fSegs = String(l.from_station || '').split(/[\/,]/).map(cleanStn);
+        const tSegs = String(l.to_station || '').split(/[\/,]/).map(cleanStn);
+        const fStn = fSegs[idx] || tInfo?.from || 'GNT';
+        const tStn = tSegs[idx] || tInfo?.to || 'HQ';
+        if (!singleTrainMap.has(cleanCode)) {
+          singleTrainMap.set(cleanCode, {
+            id: `train_${cleanCode}`,
+            type: 'CUSTOM_TRAIN',
+            category_id: l.category_id,
+            category_name: `Single Train (${l.category_id === 1 ? 'AC' : 'SL'})`,
+            link_number: null,
+            coaches: l.coaches || (l.category_id === 1 ? 'AC' : 'SL'),
+            train_numbers: cleanCode,
+            train_out: cleanCode,
+            train_return: '',
+            from_station: fStn,
+            to_station: tStn,
+            route_display: `${fStn} ➔ ${tStn}`,
+            dep_time: tInfo?.dep || '',
+            arr_time: tInfo?.arr || '',
+            label: `Train ${cleanCode} (${fStn} ➔ ${tStn})`,
+            search_key: `${cleanCode} ${fStn} ${tStn} single train ${l.coaches || ''}`.toLowerCase()
+          });
+        }
+      });
+    }
+
+    // Add all remaining official trains from KNOWN_LINK_TRAIN_TIMINGS
+    if (KNOWN_LINK_TRAIN_TIMINGS) {
+      for (const [code, info] of Object.entries<any>(KNOWN_LINK_TRAIN_TIMINGS)) {
+        if (!singleTrainMap.has(code)) {
+          singleTrainMap.set(code, {
+            id: `train_${code}`,
+            type: 'CUSTOM_TRAIN',
+            category_id: null,
+            category_name: 'Train Service',
+            link_number: null,
+            train_numbers: code,
+            train_out: code,
+            train_return: '',
+            from_station: info.from || 'GNT',
+            to_station: info.to || 'HQ',
+            route_display: `${info.from || 'GNT'} ➔ ${info.to || 'HQ'}`,
+            dep_time: info.dep || '',
+            arr_time: info.arr || '',
+            label: `Train ${code} (${info.from || 'GNT'} ➔ ${info.to || 'HQ'})`,
+            search_key: `${code} ${info.from || ''} ${info.to || ''} train`.toLowerCase()
+          });
+        }
+      }
+    }
+
+    const nonDailySeen = new Set<string>();
+    const nonDailyItems: any[] = [];
+    for (const nd of (nonDaily || [])) {
       const days = nd.total_days === 3 ? 3 : 2;
-      return {
+      const outTr = String(nd.train_number || '').trim();
+      const retTr = String(nd.last_day_train_number || '').trim();
+      const fromStn = cleanStn(nd.departure_station) || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.from || 'GNT';
+      const toStn = cleanStn(nd.arrival_station) || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.to || 'HQ';
+      const dedupeNdKey = `${outTr}_${retTr}_${fromStn}_${toStn}_${nd.day_of_week || ''}`;
+      if (nonDailySeen.has(dedupeNdKey)) continue;
+      nonDailySeen.add(dedupeNdKey);
+
+      nonDailyItems.push({
         id: `nondaily_${nd.id}`,
         type: 'NON_DAILY',
         non_daily_id: nd.id,
         category_id: null,
         category_name: `Non-Daily (${days}-Day Link)`,
         link_number: null,
-        train_numbers: `${nd.train_number}${nd.last_day_train_number ? ' / ' + nd.last_day_train_number : ''}`,
-        train_out: nd.train_number,
-        train_return: nd.last_day_train_number || '',
-        from_station: nd.departure_station || 'GNT',
-        to_station: nd.arrival_station || '',
-        dep_time: nd.departure_time || '',
-        arr_time: nd.arrival_time || '',
+        coaches: nd.last_day_coaches || 'SL / AC',
+        train_numbers: `${outTr}${retTr ? ' / ' + retTr : ''}`,
+        train_out: outTr,
+        train_return: retTr,
+        from_station: fromStn,
+        to_station: toStn,
+        route_display: `${fromStn} ➔ ${toStn}`,
+        dep_time: nd.departure_time || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.dep || '',
+        arr_time: nd.arrival_time || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.arr || '',
         total_days: days,
         day_of_week: nd.day_of_week,
-        label: `Tr. ${nd.train_number}${nd.last_day_train_number ? ' / ' + nd.last_day_train_number : ''} • Non-Daily (${days}-Day Link) (${nd.departure_station || 'GNT'} ➔ ${nd.arrival_station || ''}) [${nd.day_of_week || 'WEEKLY'}]`,
-        search_key: `${nd.train_number} ${nd.last_day_train_number || ''} ${nd.departure_station} ${nd.arrival_station} ${nd.day_of_week} non daily`.toLowerCase()
-      };
-    });
+        label: `Tr. ${outTr}${retTr ? ' / ' + retTr : ''} (${fromStn} ➔ ${toStn})`,
+        search_key: `${outTr} ${retTr} ${fromStn} ${toStn} ${nd.day_of_week || ''} non daily`.toLowerCase()
+      });
+
+      if (outTr && !singleTrainMap.has(outTr)) {
+        singleTrainMap.set(outTr, {
+          id: `train_${outTr}`,
+          type: 'CUSTOM_TRAIN',
+          category_id: null,
+          category_name: 'Non-Daily Train',
+          link_number: null,
+          train_numbers: outTr,
+          train_out: outTr,
+          train_return: '',
+          from_station: fromStn,
+          to_station: toStn,
+          route_display: `${fromStn} ➔ ${toStn}`,
+          dep_time: nd.departure_time || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.dep || '',
+          arr_time: nd.arrival_time || KNOWN_LINK_TRAIN_TIMINGS?.[outTr]?.arr || '',
+          label: `Train ${outTr} (${fromStn} ➔ ${toStn})`,
+          search_key: `${outTr} ${fromStn} ${toStn} train`.toLowerCase()
+        });
+      }
+      if (retTr && !singleTrainMap.has(retTr)) {
+        singleTrainMap.set(retTr, {
+          id: `train_${retTr}`,
+          type: 'CUSTOM_TRAIN',
+          category_id: null,
+          category_name: 'Return Train',
+          link_number: null,
+          train_numbers: retTr,
+          train_out: retTr,
+          train_return: '',
+          from_station: toStn,
+          to_station: fromStn,
+          route_display: `${toStn} ➔ ${fromStn}`,
+          dep_time: KNOWN_LINK_TRAIN_TIMINGS?.[retTr]?.dep || '',
+          arr_time: KNOWN_LINK_TRAIN_TIMINGS?.[retTr]?.arr || '',
+          label: `Train ${retTr} (${toStn} ➔ ${fromStn})`,
+          search_key: `${retTr} ${toStn} ${fromStn} train`.toLowerCase()
+        });
+      }
+    }
+
+    const singleTrainItems = Array.from(singleTrainMap.values()).sort((a, b) =>
+      String(a.train_numbers).localeCompare(String(b.train_numbers))
+    );
 
     const standardItems = [
       {
@@ -10488,6 +10675,7 @@ app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
     res.json({
       success: true,
       regular_links: regularItems,
+      single_trains: singleTrainItems,
       non_daily_trains: nonDailyItems,
       standard_duties: standardItems
     });
@@ -10510,6 +10698,8 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
   const {
     staff_id,
     date,
+    from_date,
+    to_date,
     duty_type,
     train_no,
     train_out,
@@ -10524,7 +10714,10 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     total_days
   } = req.body;
 
-  if (!staff_id || !date || !duty_type) {
+  const effectiveFromDate = from_date || date;
+  const effectiveToDate = (to_date && effectiveFromDate && to_date >= effectiveFromDate) ? to_date : effectiveFromDate;
+
+  if (!staff_id || !effectiveFromDate || !duty_type) {
     return res.status(400).json({ error: 'staff_id, date, and duty_type are required.' });
   }
 
@@ -10538,8 +10731,20 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
     }
 
     const cat = await get('SELECT * FROM categories WHERE id = ?', [staff.category_id]);
-    const dayOffset = getDayOffset(cat ? cat.anchor_date : '2026-08-01', date);
-    const origLink = getBaseLinkNumber(staff.row_position || 1, dayOffset, cat ? cat.cycle_length : 20);
+    const datesToUpdate: string[] = [];
+    {
+      const startD = new Date(effectiveFromDate + 'T12:00:00');
+      const endD = new Date(effectiveToDate + 'T12:00:00');
+      const curD = new Date(startD);
+      while (curD <= endD && datesToUpdate.length < 62) {
+        const cy = curD.getFullYear();
+        const cm = String(curD.getMonth() + 1).padStart(2, '0');
+        const cd = String(curD.getDate()).padStart(2, '0');
+        datesToUpdate.push(`${cy}-${cm}-${cd}`);
+        curD.setDate(curD.getDate() + 1);
+      }
+      if (datesToUpdate.length === 0) datesToUpdate.push(effectiveFromDate);
+    }
 
     const isAdminUser = Boolean(req.user && (req.user.role || '').toLowerCase() === 'admin');
     const actorRole = isAdminUser ? 'Admin' : (req.user?.name || staff.name || 'Employee');
@@ -10647,48 +10852,58 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       syncDetails = { targetTrain: finalTrainOut, targetLink, remarks: bookingReason };
     }
 
-    const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, date]);
-    const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff.id, date]);
+    const undoSnapshots: any[] = [];
+    for (const targetDate of datesToUpdate) {
+      const dOffset = getDayOffset(cat ? cat.anchor_date : '2026-08-01', targetDate);
+      const origLink = getBaseLinkNumber(staff.row_position || 1, dOffset, cat ? cat.cycle_length : 20);
+      const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
+      const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
+      undoSnapshots.push({
+        date: targetDate,
+        override: existingOverride || null,
+        muster: existingMuster || null
+      });
 
-    await run(
-      `INSERT INTO overrides (
-        staff_id, date, original_link_number, overridden_link_number, status,
-        substitute_staff_id, substitute_name, reason, target_category_id,
-        train_out, coach_out, train_return, coach_return, duty_label,
-        extra_train_no, is_extra, leave_type
-      ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)
-      ON CONFLICT(staff_id, date) DO UPDATE SET
-        overridden_link_number = excluded.overridden_link_number,
-        status = excluded.status,
-        substitute_staff_id = NULL,
-        substitute_name = NULL,
-        leave_type = excluded.leave_type,
-        is_extra = excluded.is_extra,
-        extra_train_no = excluded.extra_train_no,
-        reason = excluded.reason,
-        target_category_id = excluded.target_category_id,
-        train_out = excluded.train_out,
-        train_return = excluded.train_return,
-        duty_label = excluded.duty_label`,
-      [
-        staff.id,
-        date,
-        origLink,
-        targetLink,
-        linkStatus,
-        bookingReason,
-        targetCatId,
-        finalTrainOut,
-        finalTrainReturn,
-        dutyLabel,
-        extraTrainNo,
-        isExtra,
-        effectiveLeaveType
-      ]
-    );
+      await run(
+        `INSERT INTO overrides (
+          staff_id, date, original_link_number, overridden_link_number, status,
+          substitute_staff_id, substitute_name, reason, target_category_id,
+          train_out, coach_out, train_return, coach_return, duty_label,
+          extra_train_no, is_extra, leave_type
+        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)
+        ON CONFLICT(staff_id, date) DO UPDATE SET
+          overridden_link_number = excluded.overridden_link_number,
+          status = excluded.status,
+          substitute_staff_id = NULL,
+          substitute_name = NULL,
+          leave_type = excluded.leave_type,
+          is_extra = excluded.is_extra,
+          extra_train_no = excluded.extra_train_no,
+          reason = excluded.reason,
+          target_category_id = excluded.target_category_id,
+          train_out = excluded.train_out,
+          train_return = excluded.train_return,
+          duty_label = excluded.duty_label`,
+        [
+          staff.id,
+          targetDate,
+          origLink,
+          targetLink,
+          linkStatus,
+          bookingReason,
+          targetCatId,
+          finalTrainOut,
+          finalTrainReturn,
+          dutyLabel,
+          extraTrainNo,
+          isExtra,
+          effectiveLeaveType
+        ]
+      );
 
-    // Downstream cascade across TA, NDA, Diary, Returns, Muster, and LR Sheet
-    await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, date, syncDetails);
+      // Downstream cascade across TA, NDA, Diary, Returns, Muster, and LR Sheet
+      await syncDutyChangeAcrossAllModules({ get, all, run }, staff.id, targetDate, syncDetails);
+    }
 
     // Audit log
     const logAction = normDutyType === 'REST'
@@ -10702,27 +10917,36 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       : (normDutyType === 'LEAVE' || normDutyType === 'OD')
       ? 'STAFF_LEAVE'
       : 'DUTY_CHANGE';
-    const logDesc = `Updated duty for ${staff.name} on ${date} to ${dutyLabel || bookingReason} - ${editorSuffix}`;
+    const rangeLabel = datesToUpdate.length > 1
+      ? `${effectiveFromDate} to ${effectiveToDate} (${datesToUpdate.length} days)`
+      : effectiveFromDate;
+    const logDesc = `Updated duty for ${staff.name} on ${rangeLabel} to ${dutyLabel || bookingReason} - ${editorSuffix}`;
+    const firstSnap = undoSnapshots[0] || {};
     const undoData = {
       action: logAction,
       staff_id: staff.id,
       staff_name: staff.name,
-      date,
+      date: effectiveFromDate,
+      from_date: effectiveFromDate,
+      to_date: effectiveToDate,
+      dates: datesToUpdate,
+      snapshots: undoSnapshots,
       duty_type,
       duty_label: dutyLabel,
       train_no: finalTrainOut,
       return_train_no: finalTrainReturn,
       link_number: targetLink,
-      previous_override: existingOverride || null,
-      previous_muster: existingMuster || null,
+      previous_override: firstSnap.override || null,
+      previous_muster: firstSnap.muster || null,
       edited_by: editorSuffix
     };
     await logAudit(actorRole, logAction, logDesc, undoData);
 
     res.json({
       success: true,
-      message: `Duty updated to ${dutyLabel || bookingReason} successfully! Synced across TA, NDA, Diary, and Returns.`,
-      duty_label: dutyLabel
+      message: `Duty updated to ${dutyLabel || bookingReason} (${rangeLabel}) successfully! Synced across TA, NDA, Diary, and Returns.`,
+      duty_label: dutyLabel,
+      dates: datesToUpdate
     });
   } catch (err: any) {
     console.error('Error in self-edit-duty:', err);

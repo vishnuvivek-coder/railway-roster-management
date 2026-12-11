@@ -10,6 +10,11 @@ primary_region = 'sin'
 
 [env]
   PORT = '3000'
+  SQLITE_DB_PATH = '/data/roster.db'
+
+[mounts]
+  source = 'roster_data'
+  destination = '/data'
 
 [http_service]
   internal_port = 3000
