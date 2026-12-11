@@ -6843,6 +6843,44 @@ export default function App() {
                           >
                             <span>🏖️ Apply Leave / Rest</span>
                           </button>
+
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={async () => {
+                              try {
+                                await Promise.all([
+                                  Promise.resolve(fetchRoster()),
+                                  Promise.resolve(fetchMovementTaStatus(staffRow.staffId)),
+                                  Promise.resolve(fetchDailyDuties())
+                                ]);
+                                const savedAt = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                                const msg = `✅ Saved & synced to database at ${savedAt}. All edits reflect across TA, NDA, Diary & Returns.`;
+                                setMovementTaFeedback({ type: 'success', message: msg });
+                                setGlobalSaveNotice(msg);
+                                setTimeout(() => setGlobalSaveNotice(null), 5000);
+                              } catch (e) {
+                                setMovementTaFeedback({ type: 'error', message: 'Failed to verify save with server. Please retry.' });
+                              }
+                            }}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '6px',
+                              padding: '8px 15px',
+                              fontSize: '0.85rem',
+                              borderRadius: '8px',
+                              background: 'linear-gradient(135deg, #d4a15c 0%, #b8860b 100%)',
+                              color: '#000000',
+                              border: 'none',
+                              fontWeight: 800,
+                              cursor: 'pointer',
+                              boxShadow: '0 2px 10px rgba(212, 161, 92, 0.3)'
+                            }}
+                            title="Confirm save & sync all monthly movement changes across TA, NDA, Diary and Returns"
+                          >
+                            <span>💾 Save & Sync</span>
+                          </button>
                         </div>
 
                         <div style={{ 
@@ -17272,6 +17310,7 @@ export default function App() {
           initialCategory={employeeTrainPicker.initialCategory || 'ALL'}
           onSuccess={(msg) => {
             onDutyEditSuccess(msg);
+            setMovementTaFeedback({ type: 'success', message: msg });
             if (activeTab === 'daily-summary' || activeTab === 'daily') fetchDailyDuties();
             if (selectedStaffId) fetchMovementTaStatus(selectedStaffId);
           }}

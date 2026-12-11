@@ -632,6 +632,26 @@ export default function TrainPickerModal({
               >
                 📅 Multi-Day / All Leave Types →
               </button>
+              {isDateRangeStatusSelected && (
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={submitting}
+                  style={{
+                    padding: '4px 12px',
+                    fontSize: '0.74rem',
+                    fontWeight: 800,
+                    borderRadius: '6px',
+                    border: 'none',
+                    background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                    color: '#ffffff',
+                    cursor: submitting ? 'not-allowed' : 'pointer',
+                    boxShadow: '0 2px 8px rgba(16, 185, 129, 0.35)'
+                  }}
+                >
+                  {submitting ? '⏳ Saving...' : `💾 Save Leave (${leaveDayCount}d)`}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -786,6 +806,29 @@ export default function TrainPickerModal({
                     fontSize: '0.88rem'
                   }}
                 />
+              </div>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }}>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={submitting || !customTrainOut.trim()}
+                  style={{
+                    padding: '9px 20px',
+                    borderRadius: '8px',
+                    border: 'none',
+                    background: !customTrainOut.trim()
+                      ? 'rgba(255, 255, 255, 0.1)'
+                      : 'linear-gradient(135deg, #d4a15c 0%, #b8860b 100%)',
+                    color: !customTrainOut.trim() ? '#6b7280' : '#000000',
+                    fontSize: '0.86rem',
+                    fontWeight: 800,
+                    cursor: (submitting || !customTrainOut.trim()) ? 'not-allowed' : 'pointer',
+                    boxShadow: customTrainOut.trim() ? '0 4px 12px rgba(212, 161, 92, 0.35)' : 'none'
+                  }}
+                >
+                  {submitting ? '⏳ Saving...' : '💾 Save Custom Train'}
+                </button>
               </div>
             </div>
           ) : filteredItems.length === 0 ? (
@@ -1032,11 +1075,37 @@ export default function TrainPickerModal({
               <span style={{ fontSize: '0.85rem', color: '#fbbf24', fontWeight: 800 }}>
                 Selected: {selectedItem.label || selectedItem.train_numbers}
               </span>
-              <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
-                {isDateRangeStatusSelected
-                  ? `Applying for ${leaveDayCount} day${leaveDayCount > 1 ? 's' : ''}`
-                  : `Ready to save for ${dateFormatted || date}`}
-              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.76rem', color: '#10b981', fontWeight: 700 }}>
+                  {isDateRangeStatusSelected
+                    ? `Applying for ${leaveDayCount} day${leaveDayCount > 1 ? 's' : ''}`
+                    : `Ready to save for ${dateFormatted || date}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleSave}
+                  disabled={submitting}
+                  style={{
+                    padding: '5px 14px',
+                    borderRadius: '7px',
+                    border: 'none',
+                    background: isDateRangeStatusSelected
+                      ? 'linear-gradient(135deg, #059669 0%, #10b981 100%)'
+                      : 'linear-gradient(135deg, #d4a15c 0%, #b8860b 100%)',
+                    color: isDateRangeStatusSelected ? '#ffffff' : '#000000',
+                    fontSize: '0.78rem',
+                    fontWeight: 800,
+                    cursor: submitting ? 'not-allowed' : 'pointer',
+                    boxShadow: '0 2px 10px rgba(0, 0, 0, 0.35)'
+                  }}
+                >
+                  {submitting
+                    ? '⏳ Saving...'
+                    : isDateRangeStatusSelected
+                      ? `💾 Save (${leaveDayCount}d)`
+                      : '💾 Save'}
+                </button>
+              </div>
             </div>
 
             {isDateRangeStatusSelected && (
