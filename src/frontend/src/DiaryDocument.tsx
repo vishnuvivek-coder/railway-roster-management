@@ -1620,7 +1620,16 @@ export default function DiaryDocument({
                             onKeyDown={(e) => handleCellKeyDown(e, idx, 1)}
                             value={row.train_no || ''}
                             onChange={(e) => handleCellChange(idx, 'train_no', e.target.value)}
-                            style={{ ...cellInputStyle, paddingRight: row.date_str ? '18px' : '0' }}
+                            style={{
+                              ...cellInputStyle,
+                              paddingRight: row.date_str ? '18px' : '0',
+                              fontWeight: /^(REST|CL|LAP|LHAP|CCL|SCL|NH|SICK|CR|OD|ABSENT|LEAVE|SPARE)/i.test(String(row.train_no || '').trim()) ? 'bold' : 'normal',
+                              color: /^REST$/i.test(String(row.train_no || '').trim())
+                                ? '#059669'
+                                : /^(CL|LAP|LHAP|CCL|SCL|NH|SICK|CR|OD|ABSENT|LEAVE)$/i.test(String(row.train_no || '').trim())
+                                  ? '#b45309'
+                                  : '#000'
+                            }}
                           />
                           {row.date_str && (
                             <button
@@ -2034,7 +2043,16 @@ export default function DiaryDocument({
                               onKeyDown={(e) => handleCellKeyDown(e, actualIdx, 1)}
                               value={row.train_no || ''}
                               onChange={(e) => handleCellChange(actualIdx, 'train_no', e.target.value)}
-                              style={{ ...cellInputStyle, paddingRight: row.date_str ? '18px' : '0' }}
+                              style={{
+                              ...cellInputStyle,
+                              paddingRight: row.date_str ? '18px' : '0',
+                              fontWeight: /^(REST|CL|LAP|LHAP|CCL|SCL|NH|SICK|CR|OD|ABSENT|LEAVE|SPARE)/i.test(String(row.train_no || '').trim()) ? 'bold' : 'normal',
+                              color: /^REST$/i.test(String(row.train_no || '').trim())
+                                ? '#059669'
+                                : /^(CL|LAP|LHAP|CCL|SCL|NH|SICK|CR|OD|ABSENT|LEAVE)$/i.test(String(row.train_no || '').trim())
+                                  ? '#b45309'
+                                  : '#000'
+                            }}
                             />
                             {row.date_str && (
                               <button

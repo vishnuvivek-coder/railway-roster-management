@@ -76,7 +76,7 @@ const STANDARD_STATUS_META: Record<string, { border: string; bg: string; color: 
   ABSENT: { border: 'rgba(244, 63, 94, 0.38)', bg: 'rgba(244, 63, 94, 0.08)', color: '#fb7185', shortCode: 'ABSENT', subtitle: 'Absent / Not Worked • Syncs Muster: O (No TA Claimed)' }
 };
 
-const QUICK_LEAVE_IDS = ['duty_cl', 'duty_lap', 'duty_sick', 'duty_cr', 'duty_rest', 'duty_od'];
+const QUICK_LEAVE_IDS = ['duty_cl', 'duty_lap', 'duty_sick', 'duty_cr', 'duty_rest', 'duty_available', 'duty_od'];
 
 const formatRouteFallback = (item: TrainPickerItem) => {
   if (item.route_display) return item.route_display;
@@ -173,6 +173,7 @@ export default function TrainPickerModal({
   const [customRemarks, setCustomRemarks] = useState('');
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const scrollBodyRef = useRef<HTMLDivElement>(null);
 
   const effectiveAuthToken = useMemo(() => {
     return authToken || (typeof window !== 'undefined' ? (localStorage.getItem('railway_auth_token') || localStorage.getItem('token') || '') : '');
@@ -615,8 +616,16 @@ export default function TrainPickerModal({
                   key={tab.id}
                   type="button"
                   onClick={() => {
-                    setActiveCategory(tab.id as TrainPickerCategory);
-                    if (tab.id === 'CUSTOM') setSelectedItem(null);
+                    const nextCat = tab.id as TrainPickerCategory;
+                    setActiveCategory(nextCat);
+                    if (nextCat === 'CUSTOM') {
+                      setSelectedItem(null);
+                    } else if (nextCat === 'STANDARDS') {
+                      if (!selectedItem || !['LEAVE', 'SICK', 'CR', 'REST', 'OD', 'ABSENT', 'AVAILABLE'].includes(selectedItem.type)) {
+                        if (quickLeaveButtons[0]) setSelectedItem(quickLeaveButtons[0]);
+                      }
+                    }
+                    setTimeout(() => { scrollBodyRef.current?.scrollTo({ top: 0 }); }, 10);
                   }}
                   style={{
                     padding: '6px 12px',
@@ -650,7 +659,7 @@ export default function TrainPickerModal({
               </span>
               {quickLeaveButtons.map(qItem => {
                 const isSel = selectedItem?.id === qItem.id;
-                const code = qItem.leave_type || qItem.type;
+                const code = qItem.type === 'AVAILABLE' ? 'SPARE' : (qItem.leave_type || qItem.type);
                 return (
                   <button
                     key={qItem.id}
@@ -676,6 +685,7 @@ export default function TrainPickerModal({
                 onClick={() => {
                   setActiveCategory('STANDARDS');
                   if (!selectedItem && quickLeaveButtons[0]) setSelectedItem(quickLeaveButtons[0]);
+                  setTimeout(() => { scrollBodyRef.current?.scrollTo({ top: 0 }); }, 10);
                 }}
                 style={{
                   marginLeft: 'auto',
@@ -689,28 +699,117 @@ export default function TrainPickerModal({
                   cursor: 'pointer'
                 }}
               >
-                📅 Multi-Day / All Leave Types →
+                📅 All Leave / Rest / Spare Types
               </button>
-              {isDateRangeStatusSelected && (
-                <button
-                  type="button"
-                  onClick={handleSave}
-                  disabled={submitting}
+            </div>
+          )}
+
+          {/* Top-Pinned Leave / Rest / Spare Action Panel (ZERO scrolling needed after clicking!) */}
+          {activeCategory !== 'CUSTOM' && selectedItem && isDateRangeStatusSelected && (
+            <div
+              style={{
+                marginTop: '8px',
+                padding: '10px 12px',
+                borderRadius: '10px',
+                background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.14), rgba(18, 19, 24, 0.96))',
+                border: '1.5px solid rgba(16, 185, 129, 0.5)',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '8px'
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                <span style={{ fontSize: '0.84rem', color: '#34d399', fontWeight: 800 }}>
+                  Selected: {selectedItem.label || selectedItem.leave_type || selectedItem.type}
+                </span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <span
+                    style={{
+                      padding: '2px 8px',
+                      borderRadius: '999px',
+                      background: 'rgba(16, 185, 129, 0.2)',
+                      color: '#6ee7b7',
+                      fontSize: '0.73rem',
+                      fontWeight: 800
+                    }}
+                  >
+                    {leaveDayCount} Day{leaveDayCount > 1 ? 's' : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleSave}
+                    disabled={submitting}
+                    style={{
+                      padding: '5px 15px',
+                      borderRadius: '7px',
+                      border: 'none',
+                      background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                      color: '#ffffff',
+                      fontSize: '0.78rem',
+                      fontWeight: 800,
+                      cursor: submitting ? 'not-allowed' : 'pointer',
+                      boxShadow: '0 2px 10px rgba(16, 185, 129, 0.35)'
+                    }}
+                  >
+                    {submitting ? '⏳ Saving...' : `💾 Save (${leaveDayCount}d)`}
+                  </button>
+                </div>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#6ee7b7' }}>From Date:</label>
+                  <input
+                    type="date"
+                    value={fromDate}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      setFromDate(v);
+                      if (!toDate || toDate < v) setToDate(v);
+                    }}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      background: 'rgba(0,0,0,0.48)',
+                      color: '#fff',
+                      fontSize: '0.78rem'
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                  <label style={{ fontSize: '0.75rem', fontWeight: 700, color: '#6ee7b7' }}>To Date:</label>
+                  <input
+                    type="date"
+                    value={toDate}
+                    min={fromDate}
+                    onChange={(e) => setToDate(e.target.value)}
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '6px',
+                      border: '1px solid rgba(255,255,255,0.22)',
+                      background: 'rgba(0,0,0,0.48)',
+                      color: '#fff',
+                      fontSize: '0.78rem'
+                    }}
+                  />
+                </div>
+                <input
+                  type="text"
+                  value={customRemarks}
+                  onChange={(e) => setCustomRemarks(e.target.value)}
+                  placeholder="Optional reason / remarks (syncs Muster, Diary & TA)..."
                   style={{
-                    padding: '4px 12px',
-                    fontSize: '0.74rem',
-                    fontWeight: 800,
-                    borderRadius: '6px',
-                    border: 'none',
-                    background: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
+                    flex: '1 1 200px',
+                    padding: '5px 10px',
+                    background: 'rgba(0, 0, 0, 0.5)',
+                    border: '1px solid rgba(255, 255, 255, 0.16)',
+                    borderRadius: '7px',
                     color: '#ffffff',
-                    cursor: submitting ? 'not-allowed' : 'pointer',
-                    boxShadow: '0 2px 8px rgba(16, 185, 129, 0.35)'
+                    fontSize: '0.78rem'
                   }}
-                >
-                  {submitting ? '⏳ Saving...' : `💾 Save Leave (${leaveDayCount}d)`}
-                </button>
-              )}
+                />
+              </div>
             </div>
           )}
         </div>
@@ -735,7 +834,7 @@ export default function TrainPickerModal({
         )}
 
         {/* Scrollable Content */}
-        <div style={{ flex: '1 1 auto', overflowY: 'auto', padding: '14px 22px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+        <div ref={scrollBodyRef} style={{ flex: '1 1 auto', overflowY: 'auto', padding: '12px 22px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           {loading ? (
             <div style={{ textAlign: 'center', padding: '40px 0', color: '#9ca3af' }}>
               <div className="spinner" style={{ margin: '0 auto 12px auto' }}></div>
@@ -991,7 +1090,15 @@ export default function TrainPickerModal({
                 )}
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(380px, 1fr))', gap: '8px' }}>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: activeCategory === 'STANDARDS'
+                    ? 'repeat(auto-fill, minmax(220px, 1fr))'
+                    : 'repeat(auto-fill, minmax(380px, 1fr))',
+                  gap: activeCategory === 'STANDARDS' ? '7px' : '8px'
+                }}
+              >
                 {filteredItems.map((item) => {
                   const isSelected = selectedItem?.id === item.id;
                   const isNonDaily = item.type === 'NON_DAILY';
@@ -1196,8 +1303,8 @@ export default function TrainPickerModal({
           )}
         </div>
 
-        {/* Pinned Selection & Leave From/To Date Range Panel */}
-        {selectedItem && (
+        {/* Pinned Selection Panel for Trains / Links / Non-Daily (Leave/Rest/Spare panel is already at top with zero scrolling) */}
+        {selectedItem && !isDateRangeStatusSelected && (
           <div
             style={{
               padding: '12px 22px',

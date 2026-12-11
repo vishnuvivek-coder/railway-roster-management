@@ -9481,15 +9481,23 @@ async function syncDocumentsAndEarningsForStaffDate(staffId: any, dateStr: any, 
       )
     ];
 
-    if (!isLeaveOrRest && dutyText) {
-      deleteQueries.push(
-        run(
-          `UPDATE diary_entries
-           SET train_no = ?
-           WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ? OR date_str = ? OR date_str = ?)`,
-          [String(dutyText), staffId, monthYear, dateStr, altShort, altPadded, altFull]
-        )
-      );
+    if (dutyText) {
+      const updatedDiary = await run(
+        `UPDATE diary_entries
+         SET train_no = ?
+         WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ? OR date_str = ? OR date_str = ?)`,
+        [String(dutyText), staffId, monthYear, dateStr, altShort, altPadded, altFull]
+      ).catch(() => null);
+      if (!updatedDiary || !updatedDiary.changes) {
+        const existingMonthRows = await get('SELECT COUNT(*) as cnt FROM diary_entries WHERE staff_id = ? AND month_year = ?', [staffId, monthYear]).catch(() => null);
+        if (existingMonthRows && Number(existingMonthRows.cnt) > 0) {
+          await run(
+            `INSERT INTO diary_entries (staff_id, month_year, date_str, train_no, dep_time, arr_time, from_station, to_station, row_order)
+             VALUES (?, ?, ?, ?, '', '', '', '', 99)`,
+            [staffId, monthYear, altShort, String(dutyText)]
+          ).catch(() => {});
+        }
+      }
     }
 
     if (!preserveCustomTa && !isLeaveOrRest) {
@@ -17823,8 +17831,9 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
       const cleanDiaryTrain = String(item.train_no || '').trim();
       const cleanDiaryFrom = String(item.from_station || '').trim();
       const cleanDiaryTo = String(item.to_station || '').trim();
+      const isNonTrainDiaryStatus = !cleanDiaryTrain || /^(REST|OFF|CL|LAP|LHAP|CCL|SCL|NH|SICK|CR|OD|ABSENT|LEAVE|SPARE(\s*\(HQ\))?|STANDBY|AVL|---|[-])$/i.test(cleanDiaryTrain);
 
-      if (cleanDiaryTrain && resolvedDiaryIso) {
+      if (!isNonTrainDiaryStatus && resolvedDiaryIso) {
         if (cleanDiaryFrom && cleanDiaryDep) {
           await run(
             `INSERT OR REPLACE INTO actual_train_runs (train_no, run_date, station_code, sched_arr, sched_dep, act_arr, act_dep, delay_arr_mins, delay_dep_mins, source)
@@ -17841,7 +17850,7 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
         }
       }
 
-      if (cleanDiaryDep || cleanDiaryArr || cleanDiaryTrain) {
+      if (!isNonTrainDiaryStatus && (cleanDiaryDep || cleanDiaryArr || cleanDiaryTrain)) {
         await run(
           `UPDATE ta_entries 
            SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
