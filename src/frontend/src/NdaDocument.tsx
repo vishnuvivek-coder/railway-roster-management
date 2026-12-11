@@ -674,6 +674,14 @@ export default function NdaDocument({
     updatedRows[index] = currentRow;
 
     if (field === 'date_str') {
+      const mDate = String(value || '').trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+      if (mDate) {
+        const dStr = mDate[1].padStart(2, '0');
+        const mStr = mDate[2].padStart(2, '0');
+        const yRaw = mDate[3];
+        const yStr = yRaw ? (yRaw.length === 2 ? `20${yRaw}` : yRaw) : String(year);
+        currentRow.date_iso = `${yStr}-${mStr}-${dStr}`;
+      }
       for (let i = 0; i < updatedRows.length; i++) {
         updatedRows[i].is_same_date_as_prev = (i > 0 && updatedRows[i].date_str === updatedRows[i - 1].date_str);
       }
@@ -724,14 +732,16 @@ export default function NdaDocument({
     if (!journalData) return;
     setHasUnsavedChanges(true);
     const existing = journalData.rows || [];
-    const lastDate = existing.length > 0 ? existing[existing.length - 1].date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
+    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastDateIso = lastRow?.date_iso || `${year}-${String(month).padStart(2, '0')}-01`;
 
     const newRow = {
       id: null,
       row_order: existing.length + 1,
       link_number: 1,
       date_str: lastDate,
-      date_iso: `${year}-${String(month).padStart(2, '0')}-01`,
+      date_iso: lastDateIso,
       is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
       train_no: '',
       sched_dep: '',
@@ -883,22 +893,28 @@ export default function NdaDocument({
     }
   };
 
-  // Debounced auto-save on any cell or header edit (1200ms)
+  // Debounced auto-save on any cell or header edit (500ms) + periodic 5s safety flush
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
       handleSave(true);
-    }, 1200);
+    }, 500);
+    const intervalId = setInterval(() => {
+      if (hasUnsavedChanges && !isSavingRef.current) {
+        handleSave(true);
+      }
+    }, 5000);
 
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      clearInterval(intervalId);
     };
   }, [hasUnsavedChanges, journalData, editableMeta]);
 
-  // Emergency auto-save on beforeunload
+  // Emergency auto-save on beforeunload / pagehide / tab hide (persists directly to DB with keepalive)
   useEffect(() => {
-    const onBeforeUnload = () => {
+    const flushPendingNda = () => {
       if (hasUnsavedChanges && selectedStaffId && journalData?.rows) {
         try {
           const payload = {
@@ -907,12 +923,30 @@ export default function NdaDocument({
             employee_meta: editableMeta
           };
           localStorage.setItem(`railway_nda_backup_${selectedStaffId}_${journalData.month_year}`, JSON.stringify(payload));
+          fetch(`${API_BASE}/documents/nda/${selectedStaffId}`, {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+            },
+            body: JSON.stringify(payload)
+          }).catch(() => {});
         } catch (e) {}
       }
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedChanges, selectedStaffId, journalData, editableMeta]);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingNda();
+    };
+    window.addEventListener('beforeunload', flushPendingNda);
+    window.addEventListener('pagehide', flushPendingNda);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingNda);
+      window.removeEventListener('pagehide', flushPendingNda);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [hasUnsavedChanges, selectedStaffId, journalData, editableMeta, authToken]);
 
   // Reset to auto-generated master rotation
   const handleResetToAuto = async () => {
@@ -1137,7 +1171,7 @@ export default function NdaDocument({
               {editableMeta.signature_data ? 'Digital Signature (Custom ✓)' : 'Digital Signature (Official ✓)'}
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => handleSave(false)}
               disabled={saving || loading}
               className="btn btn-primary"
               style={{

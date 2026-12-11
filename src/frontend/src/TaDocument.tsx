@@ -396,13 +396,13 @@ export default function TaDocument({
                   };
                   if (stationMap[cTr]) {
                     trainNo = stationMap[cTr];
-                  } else if (/non[\s_-]*daily/i.test(trainNo) || /non[\s_-]*daily/i.test(r.remarks || '')) {
+                  } else if (!r._isSaved && (/non[\s_-]*daily/i.test(trainNo) || /non[\s_-]*daily/i.test(r.remarks || ''))) {
                     const ln = Number(r.link_number);
                     if (ln === 53 || ln === 60) trainNo = '22882';
                     else if (ln === 54 || ln === 61) trainNo = '17221';
                     else if (ln === 55 || ln === 62) trainNo = '17069';
                     else trainNo = '22882';
-                  } else {
+                  } else if (!r._isSaved) {
                     trainNo = '17221';
                   }
                 }
@@ -881,8 +881,17 @@ export default function TaDocument({
       finalRows = recalculateAllJournalTa(updatedRows);
     }
 
-    // Recalculate is_same_date_as_prev flags if date was edited
+    // Recalculate is_same_date_as_prev flags & resolve date_iso/duty_date if date was edited
     if (field === 'date_str') {
+      const mDate = String(value || '').trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+      if (mDate) {
+        const dStr = mDate[1].padStart(2, '0');
+        const mStr = mDate[2].padStart(2, '0');
+        const yRaw = mDate[3];
+        const yStr = yRaw ? (yRaw.length === 2 ? `20${yRaw}` : yRaw) : String(year);
+        const resolvedIso = `${yStr}-${mStr}-${dStr}`;
+        finalRows[index] = { ...finalRows[index], date_iso: resolvedIso, duty_date: resolvedIso };
+      }
       for (let i = 0; i < finalRows.length; i++) {
         finalRows[i].is_same_date_as_prev = (i > 0 && finalRows[i].date_str === finalRows[i - 1].date_str);
       }
@@ -936,13 +945,16 @@ export default function TaDocument({
     if (!journalData) return;
     setHasUnsavedChanges(true);
     const existing = journalData.rows || [];
-    const lastDate = existing.length > 0 ? existing[existing.length - 1].date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
+    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastDateIso = lastRow?.date_iso || lastRow?.duty_date || `${year}-${String(month).padStart(2, '0')}-01`;
 
     const newRow = {
       id: null,
       row_order: existing.length + 1,
       date_str: lastDate,
-      date_iso: `${year}-${String(month).padStart(2, '0')}-01`,
+      date_iso: lastDateIso,
+      duty_date: lastDateIso,
       is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
       train_no: '',
       from_station: 'GNT',
@@ -1071,8 +1083,12 @@ export default function TaDocument({
       const data = await res.json();
       if (res.ok) {
         setHasUnsavedChanges(false);
+        setJournalData(prev => prev ? ({
+          ...prev,
+          rows: (prev.rows || []).map(r => ({ ...r, _isSaved: true, is_manual_ta: true }))
+        }) : prev);
         const timeStr = new Date().toLocaleTimeString();
-        setStatusMsg(`Changes saved automatically (${timeStr})`);
+        setStatusMsg(silent ? `Changes auto-saved (${timeStr})` : `✓ Changes saved & synced (${timeStr})`);
         window.dispatchEvent(new CustomEvent('railway_ta_updated', { detail: { source: 'ta_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_diary_updated', { detail: { source: 'ta_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'ta_doc_save', staffId: selectedStaffId } }));
@@ -1095,38 +1111,63 @@ export default function TaDocument({
     }
   };
 
-  // Debounced auto-save on any cell or header edit (1200ms)
+  // Debounced auto-save on any cell or header edit (500ms) + periodic 5s safety flush
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
       handleSave(true);
-    }, 1200);
+    }, 500);
+    const intervalId = setInterval(() => {
+      if (hasUnsavedChanges && !isSavingRef.current) {
+        handleSave(true);
+      }
+    }, 5000);
 
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      clearInterval(intervalId);
     };
   }, [hasUnsavedChanges, journalData, editableMeta]);
 
-  // Emergency auto-save on beforeunload
+  // Emergency auto-save on beforeunload / pagehide / tab hide (persists directly to DB with keepalive)
   useEffect(() => {
-    const onBeforeUnload = () => {
+    const flushPendingTa = () => {
       if (hasUnsavedChanges && selectedStaffId && journalData?.rows) {
         try {
+          const effectiveObjText = editableMeta.vertical_object_text || (isCorStaff ? 'MANNING AC COACHES' : 'MANNING SLEEPER COACHES');
           const payload = {
             month_year: journalData?.month_year || `${year}-${String(month).padStart(2, '0')}`,
             start_date: startDate,
             end_date: endDate,
-            entries: journalData.rows,
-            employee_meta: editableMeta
+            entries: (journalData.rows || []).map(r => ({ ...r, object_of_journey: effectiveObjText })),
+            employee_meta: { ...editableMeta, bill_unit: editableMeta.bill_unit_no, vertical_object_text: effectiveObjText }
           };
           localStorage.setItem(`railway_ta_backup_${selectedStaffId}_${startDate}_${endDate}`, JSON.stringify(payload));
+          fetch(`${API_BASE}/documents/ta/${selectedStaffId}`, {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+            },
+            body: JSON.stringify(payload)
+          }).catch(() => {});
         } catch (e) {}
       }
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedChanges, selectedStaffId, journalData, editableMeta, startDate, endDate]);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingTa();
+    };
+    window.addEventListener('beforeunload', flushPendingTa);
+    window.addEventListener('pagehide', flushPendingTa);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingTa);
+      window.removeEventListener('pagehide', flushPendingTa);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [hasUnsavedChanges, selectedStaffId, journalData, editableMeta, startDate, endDate, authToken, isCorStaff, year, month]);
 
   // Reset to auto-generated master rotation
   const handleResetToAuto = async () => {
@@ -1362,7 +1403,7 @@ export default function TaDocument({
               {editableMeta.signature_data ? 'Digital Signature (Custom ✓)' : 'Digital Signature (Official ✓)'}
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => handleSave(false)}
               disabled={saving || loading}
               className="btn btn-primary"
               style={{

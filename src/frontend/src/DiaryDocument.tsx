@@ -328,7 +328,15 @@ export default function DiaryDocument({
       .then(res => res.json())
       .then(data => {
         if (data && !data.error) {
-          setDiaryData(data);
+          const normalizedRows = (data.rows || []).map((r: any) => ({
+            ...r,
+            cases_count: r.cases_count !== undefined && r.cases_count !== null ? r.cases_count : (r.no_of_cases !== undefined && r.no_of_cases !== null ? r.no_of_cases : null),
+            collected_amount: r.collected_amount !== undefined && r.collected_amount !== null ? r.collected_amount : (r.collected_rs !== undefined && r.collected_rs !== null ? r.collected_rs : null)
+          }));
+          setDiaryData({
+            ...data,
+            rows: normalizedRows
+          });
           if (data.employee) {
             setEditableMeta({
               name: data.employee.name || 'K V R RAO',
@@ -548,6 +556,9 @@ export default function DiaryDocument({
         currentRow[field] = isNaN(parsed) ? 0 : parsed;
       }
 
+      if (field === 'cases_count') currentRow.no_of_cases = currentRow.cases_count;
+      if (field === 'collected_amount') currentRow.collected_rs = currentRow.collected_amount;
+
       // Auto-sync total_amount with collected + gst if user edits collected/gst
       if (field === 'collected_amount' || field === 'gst_amount') {
         const col = currentRow.collected_amount || 0;
@@ -560,13 +571,22 @@ export default function DiaryDocument({
       currentRow[field] = value;
     }
 
-    updatedRows[index] = currentRow;
-
-    // Recalculate is_same_date_as_prev flags if date was edited
+    // Recalculate is_same_date_as_prev flags & date_iso if date was edited
     if (field === 'date_str') {
+      const mDate = String(value || '').trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+      if (mDate) {
+        const dStr = mDate[1].padStart(2, '0');
+        const mStr = mDate[2].padStart(2, '0');
+        const yRaw = mDate[3];
+        const yStr = yRaw ? (yRaw.length === 2 ? `20${yRaw}` : yRaw) : String(year);
+        currentRow.date_iso = `${yStr}-${mStr}-${dStr}`;
+      }
+      updatedRows[index] = currentRow;
       for (let i = 0; i < updatedRows.length; i++) {
         updatedRows[i].is_same_date_as_prev = (i > 0 && updatedRows[i].date_str === updatedRows[i - 1].date_str);
       }
+    } else {
+      updatedRows[index] = currentRow;
     }
 
     // Recalculate totals
@@ -624,14 +644,16 @@ export default function DiaryDocument({
     if (!diaryData) return;
     setHasUnsavedChanges(true);
     const existing = diaryData.rows || [];
-    const lastDate = existing.length > 0 ? existing[existing.length - 1].date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
+    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
+    const lastDateIso = lastRow?.date_iso || `${year}-${String(month).padStart(2, '0')}-01`;
 
     const newRow = {
       id: null,
       row_order: existing.length + 1,
       page_number: existing.length < 24 ? 1 : 2,
       date_str: lastDate,
-      date_iso: `${year}-${String(month).padStart(2, '0')}-01`,
+      date_iso: lastDateIso,
       is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
       train_no: '',
       from_station: 'GNT',
@@ -772,22 +794,28 @@ export default function DiaryDocument({
     }
   };
 
-  // Debounced auto-save on any cell or header edit (1200ms)
+  // Debounced auto-save on any cell or header edit (500ms) + periodic 5s safety flush
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
       handleSave(true);
-    }, 1200);
+    }, 500);
+    const intervalId = setInterval(() => {
+      if (hasUnsavedChanges && !isSavingRef.current) {
+        handleSave(true);
+      }
+    }, 5000);
 
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      clearInterval(intervalId);
     };
   }, [hasUnsavedChanges, diaryData, editableMeta, summaryMeta]);
 
-  // Emergency auto-save on beforeunload
+  // Emergency auto-save on beforeunload / pagehide / tab hide (persists directly to DB with keepalive)
   useEffect(() => {
-    const onBeforeUnload = () => {
+    const flushPendingDiary = () => {
       if (hasUnsavedChanges && selectedStaffId && diaryData?.rows) {
         try {
           const payload = {
@@ -797,12 +825,30 @@ export default function DiaryDocument({
             summary_breakdown: summaryMeta
           };
           localStorage.setItem(`railway_diary_backup_${selectedStaffId}_${diaryData.month_year}`, JSON.stringify(payload));
+          fetch(`${API_BASE}/documents/diary/${selectedStaffId}`, {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(authToken ? { 'Authorization': `Bearer ${authToken}` } : {})
+            },
+            body: JSON.stringify(payload)
+          }).catch(() => {});
         } catch (e) {}
       }
     };
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => window.removeEventListener('beforeunload', onBeforeUnload);
-  }, [hasUnsavedChanges, selectedStaffId, diaryData, editableMeta, summaryMeta]);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flushPendingDiary();
+    };
+    window.addEventListener('beforeunload', flushPendingDiary);
+    window.addEventListener('pagehide', flushPendingDiary);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingDiary);
+      window.removeEventListener('pagehide', flushPendingDiary);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [hasUnsavedChanges, selectedStaffId, diaryData, editableMeta, summaryMeta, authToken]);
 
   // Reset to auto-generated master rotation
   const handleResetToAuto = async () => {
@@ -1052,7 +1098,7 @@ export default function DiaryDocument({
               <span>🚆</span> Edit Train / Duty
             </button>
             <button
-              onClick={handleSave}
+              onClick={() => handleSave(false)}
               disabled={saving || loading}
               className="btn btn-primary"
               style={{

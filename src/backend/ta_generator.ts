@@ -3159,13 +3159,13 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
           };
           if (stationMap[cTr]) {
             rowTrainNo = stationMap[cTr];
-          } else if (/non[\s_-]*daily/i.test(rowTrainNo) || /non[\s_-]*daily/i.test(rowRemarks)) {
+          } else if (!item._isSaved && (/non[\s_-]*daily/i.test(rowTrainNo) || /non[\s_-]*daily/i.test(rowRemarks))) {
             const ln = Number(item.link_number);
             if (ln === 53 || ln === 60) rowTrainNo = '22882';
             else if (ln === 54 || ln === 61) rowTrainNo = '17221';
             else if (ln === 55 || ln === 62) rowTrainNo = '17069';
             else rowTrainNo = '22882';
-          } else {
+          } else if (!item._isSaved) {
             rowTrainNo = '17221';
           }
         }
@@ -3192,6 +3192,8 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
       days_claiming_ta: daysClaim,
       absence_hours: item.absence_hours || 0,
       claim_amount: item.claim_amount || 0,
+      _isSaved: Boolean(item._isSaved),
+      is_manual_ta: Boolean(item._isSaved),
       is_leave: false,
       leave_code: null,
       nature_of_leave: null,

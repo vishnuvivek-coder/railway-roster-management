@@ -385,6 +385,38 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
     });
   }
 
+  // Also preserve any explicitly added custom saved NDA rows (e.g. "+ Add Row") not present in TA movements
+  const matchedSavedKeys = new Set(rows.map(r => `${r.date_str}_${r.train_no}`));
+  for (const s of savedEntries) {
+    if (!s) continue;
+    const key = `${s.date_str || ''}_${s.train_no || ''}`;
+    if (matchedSavedKeys.has(key)) continue;
+    const hasCustomContent = Boolean(
+      (s.night_hours !== null && s.night_hours !== undefined && s.night_hours !== '') ||
+      (s.act_dep && s.act_dep !== '---') ||
+      (s.act_arr && s.act_arr !== '---') ||
+      (s.train_no && String(s.train_no).trim() !== '')
+    );
+    if (!hasCustomContent) continue;
+    rowOrder++;
+    rows.push({
+      id: s.id || null,
+      row_order: rowOrder,
+      link_number: null,
+      date_str: s.date_str || '',
+      date_iso: null,
+      is_same_date_as_prev: rows.length > 0 && rows[rows.length - 1].date_str === s.date_str,
+      train_no: s.train_no || '',
+      sched_dep: s.sched_dep || '',
+      sched_arr: s.sched_arr || '',
+      act_dep: s.act_dep || '',
+      act_arr: s.act_arr || '',
+      from_station: s.from_station || '',
+      to_station: s.to_station || '',
+      night_hours: s.night_hours !== null && s.night_hours !== undefined ? parseFloat(s.night_hours) : null
+    });
+  }
+
   const totalHours = rows.reduce((sum, r) => sum + (parseFloat(r.night_hours) || 0), 0);
 
   const emp = taJournal.employee || staff || {};

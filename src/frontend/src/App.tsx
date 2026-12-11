@@ -1511,16 +1511,16 @@ export default function App() {
   });
   const [docYear, setDocYear] = useState(() => {
     try {
-      return localStorage.getItem('railway_doc_year') || '2026';
+      return localStorage.getItem('railway_doc_year') || getLocalYearString();
     } catch (e) {
-      return '2026';
+      return getLocalYearString();
     }
   });
   const [docMonth, setDocMonth] = useState(() => {
     try {
-      return localStorage.getItem('railway_doc_month') || '10';
+      return localStorage.getItem('railway_doc_month') || getLocalMonthString();
     } catch (e) {
-      return '10';
+      return getLocalMonthString();
     }
   });
   const [mountedDocTabs, setMountedDocTabs] = useState<string[]>(() =>
@@ -2211,6 +2211,7 @@ export default function App() {
           if (data.user) {
             setCurrentUser(data.user);
             setUserRole(data.user.role);
+            try { localStorage.setItem('railway_user', JSON.stringify(data.user)); } catch (e) {}
           } else {
             handleLogout();
           }

@@ -323,6 +323,7 @@ async function initDbInternal() {
       // Safe column migrations: ALTER TABLE ADD/MODIFY silently fails if already done
       try { await mysqlPool.query("ALTER TABLE users MODIFY COLUMN role ENUM('Admin','Staff','Viewer','Employee') NOT NULL DEFAULT 'Employee'"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE users ADD COLUMN pin_hash VARCHAR(255) DEFAULT NULL"); } catch (_) {}
+      try { await mysqlPool.query("ALTER TABLE ta_entries ADD COLUMN ta_ord VARCHAR(50) DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN pin_hash VARCHAR(255) DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN cug_number VARCHAR(50) DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN contact_number VARCHAR(50) DEFAULT NULL"); } catch (_) {}
@@ -692,6 +693,7 @@ async function initDbInternal() {
       ta_a1 TEXT,
       ta_a TEXT,
       ta_b1 TEXT,
+      ta_ord TEXT,
       days_claiming_ta REAL,
       object_of_journey TEXT DEFAULT 'MANNING AC COACHES',
       remarks TEXT,
@@ -1000,6 +1002,11 @@ async function initDbInternal() {
 
   try {
     await run(`ALTER TABLE ta_entries ADD COLUMN duty_date TEXT`);
+  } catch (e) {
+    // Column already exists
+  }
+  try {
+    await run(`ALTER TABLE ta_entries ADD COLUMN ta_ord TEXT`);
   } catch (e) {
     // Column already exists
   }

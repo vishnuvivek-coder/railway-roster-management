@@ -190,7 +190,9 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
       eft_to: savedMatch?.eft_to || '',
       total_issued: savedMatch?.total_issued ?? null,
       no_of_cases: savedMatch?.no_of_cases ?? fallbackCases,
+      cases_count: savedMatch?.no_of_cases ?? fallbackCases,
       collected_rs: savedMatch?.collected_rs ?? fallbackCollected,
+      collected_amount: savedMatch?.collected_rs ?? fallbackCollected,
       gst_cases: savedMatch?.gst_cases ?? null,
       gst_amount: savedMatch?.gst_amount ?? fallbackGstAmt,
       total_amount: savedMatch?.total_amount ?? fallbackTotalAmt,
@@ -224,6 +226,8 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
       ...s,
       row_order: rowOrder,
       date_iso: dIso,
+      cases_count: s.cases_count ?? s.no_of_cases ?? null,
+      collected_amount: s.collected_amount ?? s.collected_rs ?? null,
       is_same_date_as_prev: rows.length > 0 && rows[rows.length - 1].date_str === dStr
     });
   }

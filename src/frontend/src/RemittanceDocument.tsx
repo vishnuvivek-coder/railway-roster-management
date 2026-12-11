@@ -541,17 +541,78 @@ export default function RemittanceDocument({
     }
   }, [effectiveStaffId, authToken, year, month, headerTitleOf, headerMonthText, employeeMeta, cashRows, eftFoilsRows, cancelledFoilsRows, cancelledFoilsTotalNo, otherZoneRows, enclosures, amounts]);
 
-  // Debounced auto-save on any cell edit (1200ms) so Diary reflects edits seamlessly
+  // Debounced auto-save on any cell edit (500ms) + periodic 5s flush + unload keepalive
   useEffect(() => {
     if (!hasUnsavedChanges) return;
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
-      handleSave(false);
-    }, 1200);
+      handleSave(true);
+    }, 500);
+    const intervalId = setInterval(() => {
+      if (hasUnsavedChanges && !isSavingRef.current) {
+        handleSave(true);
+      }
+    }, 5000);
     return () => {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+      clearInterval(intervalId);
     };
   }, [hasUnsavedChanges, handleSave]);
+
+  useEffect(() => {
+    const flushPendingRemittance = () => {
+      if (!hasUnsavedChanges || !effectiveStaffId) return;
+      try {
+        const token = authToken || localStorage.getItem('railway_auth_token') || localStorage.getItem('token');
+        const monthYearStr = `${year}-${String(month).padStart(2, '0')}`;
+        const payload = {
+          month_year: monthYearStr,
+          employee_meta: {
+            name: employeeMeta.name,
+            designation: employeeMeta.designation,
+            signature_data: employeeMeta.signatureData
+          },
+          data: {
+            staffId: effectiveStaffId,
+            year,
+            month,
+            headerTitleOf,
+            headerMonthText,
+            monthYear: monthYearStr,
+            employeeMeta,
+            cashRemittanceRows: cashRows,
+            eftFoilsRows,
+            cancelledFoilsRows,
+            cancelledFoilsTotalNo,
+            otherZoneRows,
+            enclosures,
+            amounts
+          }
+        };
+        fetch(`${API_BASE}/documents/remittance/${effectiveStaffId}`, {
+          method: 'POST',
+          keepalive: true,
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {})
+          },
+          body: JSON.stringify(payload)
+        }).catch(() => {});
+      } catch (e) {}
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingRemittance();
+    };
+    window.addEventListener('beforeunload', flushPendingRemittance);
+    window.addEventListener('pagehide', flushPendingRemittance);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('beforeunload', flushPendingRemittance);
+      window.removeEventListener('pagehide', flushPendingRemittance);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [hasUnsavedChanges, effectiveStaffId, authToken, year, month, headerTitleOf, headerMonthText, employeeMeta, cashRows, eftFoilsRows, cancelledFoilsRows, cancelledFoilsTotalNo, otherZoneRows, enclosures, amounts]);
 
   // Ctrl+S shortcut
   useEffect(() => {

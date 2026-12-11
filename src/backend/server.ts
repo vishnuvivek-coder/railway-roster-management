@@ -2933,20 +2933,32 @@ app.get('/api/auth/me', async (req, res) => {
 
     let pf_no = user.username;
     let category_id = null;
-    if (user.staff_id) {
-      const st = await get('SELECT pf_no, category_id FROM staff WHERE id = ?', [user.staff_id]);
-      if (st) {
-        if (st.pf_no) pf_no = st.pf_no;
-        if (st.category_id) category_id = st.category_id;
+    if (user.username && (user.role || '').toLowerCase() !== 'admin') {
+      const normUserPf = user.username.trim().toLowerCase();
+      const pfCandidates = Array.from(new Set([normUserPf, normUserPf.replace(/^0+/, '')])).filter(Boolean);
+      if (pfCandidates.length > 0) {
+        const pfPlaceholders = pfCandidates.map(() => 'LOWER(TRIM(pf_no)) = ?').join(' OR ');
+        const preferred = await get(
+          `SELECT s.id, s.pf_no, s.category_id
+           FROM staff s
+           WHERE (${pfPlaceholders}) AND COALESCE(s.active, 1) = 1 AND s.name NOT LIKE '%VACANT%'
+           ORDER BY (CASE WHEN s.id IN (SELECT DISTINCT staff_id FROM staff_roster_assignments) THEN 0 ELSE 1 END), s.id ASC
+           LIMIT 1`,
+          pfCandidates
+        );
+        if (preferred) {
+          if (String(user.staff_id || '') !== String(preferred.id)) {
+            await run('UPDATE users SET staff_id = ? WHERE id = ?', [preferred.id, user.id]).catch(() => {});
+            user.staff_id = preferred.id;
+          }
+          if (preferred.pf_no) pf_no = preferred.pf_no;
+          if (preferred.category_id) category_id = preferred.category_id;
+        }
       }
     }
-    if (!category_id && user.username) {
-      const st = await get('SELECT id, pf_no, category_id FROM staff WHERE LOWER(TRIM(pf_no)) = ?', [user.username.trim().toLowerCase()]);
+    if (user.staff_id && !category_id) {
+      const st = await get('SELECT pf_no, category_id FROM staff WHERE id = ?', [user.staff_id]);
       if (st) {
-        if (!user.staff_id) {
-          await run('UPDATE users SET staff_id = ? WHERE id = ?', [st.id, user.id]);
-          user.staff_id = st.id;
-        }
         if (st.pf_no) pf_no = st.pf_no;
         if (st.category_id) category_id = st.category_id;
       }
@@ -15816,9 +15828,9 @@ app.post('/api/documents/ta/:staffId', authenticateToken, requireAdminOrSelfStaf
     let savedRowOrder = 0;
     for (let i = 0; i < entries.length; i++) {
       const item = entries[i];
-      const dutyDate = item.date_iso || item.duty_date || null;
+      const dutyDate = resolveIsoDateFromDocRow(item.month_year || month_year, item.date_str, item.date_iso || item.duty_date);
       const dedupeKey = `${dutyDate}_${String(item.train_no || '').trim()}_${String(item.from_station || '').trim()}_${String(item.to_station || '').trim()}`;
-      if (dutyDate && item.train_no && seenSaveKeys.has(dedupeKey)) {
+      if (dutyDate && item.train_no && String(item.train_no).trim() !== '' && seenSaveKeys.has(dedupeKey)) {
         continue;
       }
       seenSaveKeys.add(dedupeKey);
@@ -15835,8 +15847,8 @@ app.post('/api/documents/ta/:staffId', authenticateToken, requireAdminOrSelfStaf
       const rowMonthYear = item.month_year || month_year || (dutyDate ? dutyDate.slice(0, 7) : '2026-09');
 
       await run(
-        `INSERT INTO ta_entries (staff_id, month_year, duty_date, date_str, train_no, from_station, to_station, dep_time, arr_time, ta_a1, ta_a, ta_b1, days_claiming_ta, object_of_journey, remarks, row_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO ta_entries (staff_id, month_year, duty_date, date_str, train_no, from_station, to_station, dep_time, arr_time, ta_a1, ta_a, ta_b1, ta_ord, days_claiming_ta, object_of_journey, remarks, row_order)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           staffId,
           rowMonthYear,
@@ -15850,6 +15862,7 @@ app.post('/api/documents/ta/:staffId', authenticateToken, requireAdminOrSelfStaf
           item.ta_a1 || '',
           item.ta_a || '',
           item.ta_b1 || '',
+          item.ta_ord || '',
           daysClaiming,
           item.object_of_journey || defaultObjText,
           item.remarks || '',
