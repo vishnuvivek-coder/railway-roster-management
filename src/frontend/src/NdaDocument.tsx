@@ -444,6 +444,7 @@ export default function NdaDocument({
     });
 
     fetch(`${API_BASE}/documents/nda/${selectedStaffId}?${queryParams.toString()}`, {
+      cache: 'no-store',
       headers: { 'Authorization': `Bearer ${authToken}` }
     })
       .then(res => res.json())
@@ -525,12 +526,14 @@ export default function NdaDocument({
     window.addEventListener('railway_schedule_updated', handleRosterUpdate);
     window.addEventListener('railway_muster_updated', handleRosterUpdate);
     window.addEventListener('railway_ta_updated', handleRosterUpdate);
+    window.addEventListener('railway_diary_updated', handleRosterUpdate);
     window.addEventListener('railway_lr_updated', handleRosterUpdate);
     return () => {
       window.removeEventListener('railway_roster_data_updated', handleRosterUpdate);
       window.removeEventListener('railway_schedule_updated', handleRosterUpdate);
       window.removeEventListener('railway_muster_updated', handleRosterUpdate);
       window.removeEventListener('railway_ta_updated', handleRosterUpdate);
+      window.removeEventListener('railway_diary_updated', handleRosterUpdate);
       window.removeEventListener('railway_lr_updated', handleRosterUpdate);
     };
   }, [selectedStaffId, startDate, endDate]);
@@ -860,6 +863,8 @@ export default function NdaDocument({
         const timeStr = new Date().toLocaleTimeString();
         setStatusMsg(`Changes saved automatically (${timeStr})`);
         window.dispatchEvent(new CustomEvent('railway_ta_updated', { detail: { source: 'nda_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_diary_updated', { detail: { source: 'nda_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_roster_data_updated', { detail: { source: 'nda_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'nda_doc_save', staffId: selectedStaffId } }));
         setTimeout(() => setStatusMsg(''), 4500);
       } else {

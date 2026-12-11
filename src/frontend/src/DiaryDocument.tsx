@@ -322,6 +322,7 @@ export default function DiaryDocument({
     });
 
     fetch(`${API_BASE}/documents/diary/${selectedStaffId}?${queryParams.toString()}`, {
+      cache: 'no-store',
       headers: { 'Authorization': `Bearer ${authToken}` }
     })
       .then(res => res.json())
@@ -750,6 +751,9 @@ export default function DiaryDocument({
         setStatusMsg(`Changes saved automatically (${timeStr})`);
         window.dispatchEvent(new CustomEvent('railway_earnings_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_diary_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_ta_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_roster_data_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'diary_doc_save', staffId: selectedStaffId } }));
         setTimeout(() => setStatusMsg(''), 4500);
       } else {

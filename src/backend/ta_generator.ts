@@ -2418,7 +2418,8 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
         const earnEntry = earningsMap[dateStrIso];
 
         const isDirectLeave = directOverride && (['LEAVE', 'SICK', 'CR', 'REST', 'ABSENT', 'MARK_LATER'].includes(directOverride.status) || directOverride.leave_type);
-        let isEffectiveLeave = isMusterLeave || isDirectLeave;
+        const hasExplicitDutyOv = (directOverride && ['SHIFTED', 'CHANGED_LINK', 'EXTRA_CREW', 'SUBSTITUTE', 'UTILISED_ADVANCE'].includes(directOverride.status)) || Boolean(subOverride && subOverride.status !== 'AVAILABLE_FOR_BOOKING');
+        let isEffectiveLeave = !hasExplicitDutyOv && (isMusterLeave || isDirectLeave);
 
         const { compareDutyAndResolve, isRestString } = require('./duty_comparator');
 
@@ -3055,7 +3056,7 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
         const hasDutyOverride = ov && (ov.status === 'CHANGED_LINK' || ov.status === 'SUBSTITUTE' || ov.status === 'EXTRA_CREW' || ov.status === 'UTILISED_ADVANCE');
 
         // If staff is on leave or standby at HQ on this date, or if row has no train, discard
-        if (leaveInfoMap[dIso] || (isStandby && !hasDutyOverride) || r.is_leave || !r.train_no || ['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(r.train_no)) {
+        if ((leaveInfoMap[dIso] && !hasDutyOverride) || (isStandby && !hasDutyOverride) || r.is_leave || !r.train_no || ['---', '-', 'REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY'].includes(r.train_no)) {
           return;
         }
 

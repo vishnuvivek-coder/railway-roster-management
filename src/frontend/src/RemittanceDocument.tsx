@@ -354,7 +354,7 @@ export default function RemittanceDocument({
       const headers: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
       const res = await fetch(
         `${API_BASE}/documents/remittance/${effectiveStaffId}?year=${year}&month=${month}`,
-        { credentials: 'include', headers, signal: controller.signal }
+        { cache: 'no-store', credentials: 'include', headers, signal: controller.signal }
       );
 
       if (controller.signal.aborted || reqSeq !== fetchSeqRef.current) return;
@@ -463,10 +463,12 @@ export default function RemittanceDocument({
       }
     };
     window.addEventListener('railway_diary_updated', handleSyncUpdate);
+    window.addEventListener('railway_ta_updated', handleSyncUpdate);
     window.addEventListener('railway_earnings_updated', handleSyncUpdate);
     window.addEventListener('railway_roster_data_updated', handleSyncUpdate);
     return () => {
       window.removeEventListener('railway_diary_updated', handleSyncUpdate);
+      window.removeEventListener('railway_ta_updated', handleSyncUpdate);
       window.removeEventListener('railway_earnings_updated', handleSyncUpdate);
       window.removeEventListener('railway_roster_data_updated', handleSyncUpdate);
     };
@@ -520,6 +522,8 @@ export default function RemittanceDocument({
       if (res.ok) {
         setHasUnsavedChanges(false);
         window.dispatchEvent(new CustomEvent('railway_remittance_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_diary_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
+        window.dispatchEvent(new CustomEvent('railway_ta_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
         window.dispatchEvent(new CustomEvent('railway_audit_updated', { detail: { source: 'remittance_doc_save', staffId: effectiveStaffId } }));
         if (showToast) {
           setStatusMsg('✓ All changes saved and synced with Diary.');

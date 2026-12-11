@@ -329,33 +329,38 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
     let toStn = m.to_station;
     let nightHours = m.night_hours;
 
-    // If there is an existing saved custom nda_entry matching this date and train, overlay custom edits
+    // If there is an existing saved custom nda_entry matching this date and train, preserve manual night_hours
+    // while keeping authoritative TA stations and timings synced whenever TA has valid values.
     const saved = savedNdaMap[`${dateStr}_${trainNo}`];
     if (saved) {
-      if (saved.night_hours !== null && saved.night_hours !== undefined) {
-        nightHours = parseFloat(saved.night_hours);
-      }
+      const taDepClean = (m.act_dep && m.act_dep !== '---') ? m.act_dep : '';
+      const taArrClean = (m.act_arr && m.act_arr !== '---') ? m.act_arr : '';
       if (saved.sched_dep && saved.sched_dep !== '---') {
         schedDep = saved.sched_dep;
       }
       if (saved.sched_arr && saved.sched_arr !== '---') {
         schedArr = saved.sched_arr;
       }
-      if (saved.act_dep && saved.act_dep !== '---') {
+      if (!taDepClean && saved.act_dep && saved.act_dep !== '---') {
         actDep = saved.act_dep;
       }
-      if (saved.act_arr && saved.act_arr !== '---') {
+      if (!taArrClean && saved.act_arr && saved.act_arr !== '---') {
         actArr = saved.act_arr;
       }
-      if (saved.from_station && saved.from_station !== '---') {
+      if ((!fromStn || fromStn === '---') && saved.from_station && saved.from_station !== '---') {
         fromStn = saved.from_station;
       }
-      if (saved.to_station && saved.to_station !== '---') {
+      if ((!toStn || toStn === '---') && saved.to_station && saved.to_station !== '---') {
         toStn = saved.to_station;
       }
 
-      // If night_hours was not explicitly overridden or needs recalculation based on updated timings:
-      if (saved.night_hours === null || saved.night_hours === undefined) {
+      const timingsChangedSinceSave =
+        (taDepClean && saved.act_dep && saved.act_dep !== '---' && saved.act_dep !== taDepClean) ||
+        (taArrClean && saved.act_arr && saved.act_arr !== '---' && saved.act_arr !== taArrClean);
+
+      if (!timingsChangedSinceSave && saved.night_hours !== null && saved.night_hours !== undefined) {
+        nightHours = parseFloat(saved.night_hours);
+      } else {
         const depToCheck = (schedDep && schedDep !== '---') ? schedDep : actDep;
         const arrToCheck = (actArr && actArr !== '---') ? actArr : schedArr;
         nightHours = calculateNightDutyHours(depToCheck, arrToCheck, fromStn, toStn, trainNo);

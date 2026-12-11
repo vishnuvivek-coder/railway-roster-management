@@ -9588,9 +9588,9 @@ async function syncDutyChangeAcrossAllModules(db: any, staffId: any, date: any, 
       [disallowRemark, staffId, date, date, altDateStr]
     );
   } else {
-    // Delete pending/disallowed claims for this staff on this date so they can be regenerated cleanly
+    // Clear existing TA claim rows for this modified date so stale trains/timings never duplicate alongside the updated duty
     await run(
-      `DELETE FROM ta_approvals WHERE staff_id = ? AND (duty_date = ? OR date_str = ? OR date_str = ?) AND (status = 'PENDING' OR remarks LIKE 'Disallowed%')`,
+      `DELETE FROM ta_approvals WHERE staff_id = ? AND (duty_date = ? OR date_str = ? OR date_str = ?)`,
       [staffId, date, date, altDateStr]
     );
     const y = parseInt(dateParts[0], 10);
@@ -15875,44 +15875,105 @@ app.post('/api/documents/ta/:staffId', authenticateToken, requireAdminOrSelfStaf
         }
       }
 
-      // Propagate timing updates to matching ta_approvals, nda_entries, and diary_entries rows
+      // Propagate duty & timing updates cleanly across ta_approvals, nda_entries, diary_entries, and daily_earnings_entries
       if (item.train_no && (item.date_str || dutyDate)) {
-        await run(
+        const cleanDep = (item.dep_time && item.dep_time !== '---') ? String(item.dep_time).trim() : '';
+        const cleanArr = (item.arr_time && item.arr_time !== '---') ? String(item.arr_time).trim() : '';
+        const cleanTrain = String(item.train_no).trim();
+        const cleanFrom = String(item.from_station || '').trim();
+        const cleanTo = String(item.to_station || '').trim();
+
+        const apprUpdate = await run(
           `UPDATE ta_approvals 
-           SET dep_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE dep_time END,
-               arr_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE arr_time END,
+           SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+               arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+               from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+               to_station = CASE WHEN ? != '' THEN ? ELSE to_station END,
                ta_percentage = COALESCE(?, ta_percentage)
            WHERE staff_id = ? AND (duty_date = ? OR date_str = ?) AND train_no = ?`,
           [
-            item.dep_time || '', item.dep_time || '', item.dep_time || '',
-            item.arr_time || '', item.arr_time || '', item.arr_time || '',
+            cleanDep, cleanDep,
+            cleanArr, cleanArr,
+            cleanFrom, cleanFrom,
+            cleanTo, cleanTo,
             daysClaiming,
-            staffId, dutyDate || item.date_str, item.date_str || '', item.train_no
+            staffId, dutyDate || item.date_str, item.date_str || '', cleanTrain
           ]
         );
-        await run(
-          `UPDATE nda_entries 
-           SET act_dep = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE act_dep END,
-               act_arr = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE act_arr END
-           WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ?) AND train_no = ?`,
-          [
-            item.dep_time || '', item.dep_time || '', item.dep_time || '',
-            item.arr_time || '', item.arr_time || '', item.arr_time || '',
-            staffId, rowMonthYear, item.date_str || '', dutyDate || '', item.train_no
-          ]
-        );
-        await run(
+        // If train_no itself was changed on this date in TA, update single matching ta_approvals row by date+row_order
+        if (apprUpdate && apprUpdate.changes === 0 && dutyDate) {
+          await run(
+            `UPDATE ta_approvals
+             SET train_no = ?,
+                 from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+                 to_station = CASE WHEN ? != '' THEN ? ELSE to_station END,
+                 dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+                 arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+                 ta_percentage = COALESCE(?, ta_percentage)
+             WHERE staff_id = ? AND duty_date = ? AND (row_order = ? OR 1 = (SELECT cnt FROM (SELECT COUNT(*) as cnt FROM ta_approvals WHERE staff_id = ? AND duty_date = ?) t))`,
+            [
+              cleanTrain, cleanFrom, cleanFrom, cleanTo, cleanTo, cleanDep, cleanDep, cleanArr, cleanArr,
+              daysClaiming, staffId, dutyDate, savedRowOrder, staffId, dutyDate
+            ]
+          ).catch(() => {});
+        }
+
+        // Sync or clear stale nda_entries on this date so NDA reflects TA train, stations, dates & timings
+        const dateVariants = [item.date_str || '', dutyDate || ''].filter(Boolean);
+        if (dateVariants.length > 0) {
+          await run(
+            `DELETE FROM nda_entries
+             WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ?)
+               AND (train_no != ? OR (act_dep != ? AND ? != '') OR (act_arr != ? AND ? != '') OR from_station != ? OR to_station != ?)`,
+            [
+              staffId, rowMonthYear, item.date_str || '', dutyDate || '',
+              cleanTrain, cleanDep, cleanDep, cleanArr, cleanArr, cleanFrom, cleanTo
+            ]
+          ).catch(() => {});
+        }
+
+        // Update matching saved diary_entries row preserving EFT/Remittance values while syncing train, station & timings
+        const diaryUpdate = await run(
           `UPDATE diary_entries 
-           SET dep_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE dep_time END,
-               arr_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE arr_time END
+           SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+               arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+               from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+               to_station = CASE WHEN ? != '' THEN ? ELSE to_station END
            WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR date_str = ?) AND train_no = ?`,
           [
-            item.dep_time || '', item.dep_time || '', item.dep_time || '',
-            item.arr_time || '', item.arr_time || '', item.arr_time || '',
-            staffId, rowMonthYear, item.date_str || '', dutyDate || '', item.train_no
+            cleanDep, cleanDep, cleanArr, cleanArr, cleanFrom, cleanFrom, cleanTo, cleanTo,
+            staffId, rowMonthYear, item.date_str || '', dutyDate || '', cleanTrain
           ]
-        );
+        ).catch(() => ({ changes: 0 }));
+        if (diaryUpdate && diaryUpdate.changes === 0 && item.date_str) {
+          await run(
+            `UPDATE diary_entries
+             SET train_no = ?,
+                 from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+                 to_station = CASE WHEN ? != '' THEN ? ELSE to_station END,
+                 dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+                 arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END
+             WHERE staff_id = ? AND month_year = ? AND date_str = ? AND row_order = ?`,
+            [
+              cleanTrain, cleanFrom, cleanFrom, cleanTo, cleanTo, cleanDep, cleanDep, cleanArr, cleanArr,
+              staffId, rowMonthYear, item.date_str, savedRowOrder
+            ]
+          ).catch(() => {});
+        }
+
+        if (dutyDate && !['---', '-', 'REST', 'OFF'].includes(cleanTrain)) {
+          await run(
+            `UPDATE daily_earnings_entries SET duty = ?, updated_at = CURRENT_TIMESTAMP WHERE staff_id = ? AND date = ?`,
+            [cleanTrain, staffId, dutyDate]
+          ).catch(() => {});
+        }
       }
+    }
+
+    // Keep MR Statement in sync with any updated Diary dates/trains if remittance/EFT entries exist
+    const touchedMonthYears = Array.from(new Set([month_year, ...entries.map((it: any) => it.month_year || (it.date_iso || it.duty_date || '').slice(0, 7))].filter((v: any) => v && /^\d{4}-\d{2}$/.test(String(v)))));
+    for (const mYr of touchedMonthYears) {
+      await syncDiaryEntriesToRemittance({ get, all, run }, staffId, String(mYr)).catch(() => {});
     }
 
     const staffRow = await get('SELECT name FROM staff WHERE id = ?', [staffId]).catch(() => null);
@@ -16883,17 +16944,13 @@ app.get('/api/documents/nda/:staffId', authenticateToken, requireAdminOrSelfStaf
     if (!year) year = new Date().getFullYear();
     if (!month) month = new Date().getMonth() + 1;
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-    const currentDay = now.getDate();
-    const todayIso = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(currentDay).padStart(2, '0')}`;
-    const isCurrentMonth = (year === currentYear && month === currentMonth);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const defaultEndIso = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
     const startDate = req.query.start_date || null;
     let endDate = req.query.end_date || null;
-    if (isCurrentMonth && (!endDate || endDate > todayIso)) {
-      endDate = todayIso;
+    if (!endDate) {
+      endDate = defaultEndIso;
     }
 
     const journal = await generateStaffNdaJournal({ get, all, run }, staffId, year, month, startDate, endDate);
@@ -17048,27 +17105,50 @@ app.post('/api/documents/nda/:staffId', authenticateToken, requireAdminOrSelfSta
         }
       }
 
-      // Update matching ta_entries, ta_approvals, and diary_entries rows if present
+      // Update matching ta_entries, ta_approvals, and diary_entries rows (syncing trains, stations & timings)
+      const cleanActDep = (item.act_dep && item.act_dep !== '---') ? String(item.act_dep).trim() : '';
+      const cleanActArr = (item.act_arr && item.act_arr !== '---') ? String(item.act_arr).trim() : '';
+      const cleanNdaTrain = String(item.train_no || '').trim();
+      const cleanNdaFrom = String(item.from_station || '').trim();
+      const cleanNdaTo = String(item.to_station || '').trim();
+
       await run(
         `UPDATE ta_entries 
-         SET dep_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE dep_time END,
-             arr_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE arr_time END
-         WHERE staff_id = ? AND month_year = ? AND (row_order = ? OR (date_str = ? AND train_no = ?))`,
+         SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+             arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+             from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+             to_station = CASE WHEN ? != '' THEN ? ELSE to_station END
+         WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR duty_date = ?) AND (train_no = ? OR row_order = ?)`,
         [
-          item.act_dep || '', item.act_dep || '', item.act_dep || '',
-          item.act_arr || '', item.act_arr || '', item.act_arr || '',
-          staffId, month_year, i + 1, item.date_str || '', item.train_no || ''
+          cleanActDep, cleanActDep,
+          cleanActArr, cleanActArr,
+          cleanNdaFrom, cleanNdaFrom,
+          cleanNdaTo, cleanNdaTo,
+          staffId, month_year, item.date_str || '', resolvedIso || '', cleanNdaTrain, i + 1
         ]
       );
+      if (resolvedIso && cleanNdaTrain) {
+        await run(
+          `UPDATE ta_approvals
+           SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+               arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END
+           WHERE staff_id = ? AND (duty_date = ? OR date_str = ?) AND train_no = ?`,
+          [cleanActDep, cleanActDep, cleanActArr, cleanActArr, staffId, resolvedIso, item.date_str || '', cleanNdaTrain]
+        ).catch(() => {});
+      }
       await run(
         `UPDATE diary_entries 
-         SET dep_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE dep_time END,
-             arr_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE arr_time END
-         WHERE staff_id = ? AND month_year = ? AND (row_order = ? OR (date_str = ? AND train_no = ?))`,
+         SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+             arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+             from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+             to_station = CASE WHEN ? != '' THEN ? ELSE to_station END
+         WHERE staff_id = ? AND month_year = ? AND date_str = ? AND (train_no = ? OR row_order = ?)`,
         [
-          item.act_dep || '', item.act_dep || '', item.act_dep || '',
-          item.act_arr || '', item.act_arr || '', item.act_arr || '',
-          staffId, month_year, i + 1, item.date_str || '', item.train_no || ''
+          cleanActDep, cleanActDep,
+          cleanActArr, cleanActArr,
+          cleanNdaFrom, cleanNdaFrom,
+          cleanNdaTo, cleanNdaTo,
+          staffId, month_year, item.date_str || '', cleanNdaTrain, i + 1
         ]
       ).catch(() => { });
     }
@@ -17157,17 +17237,13 @@ app.get('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfSt
     if (!year) year = new Date().getFullYear();
     if (!month) month = new Date().getMonth() + 1;
 
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth() + 1;
-    const currentDay = now.getDate();
-    const todayIso = `${currentYear}-${String(currentMonth).padStart(2, '0')}-${String(currentDay).padStart(2, '0')}`;
-    const isCurrentMonth = (year === currentYear && month === currentMonth);
+    const daysInMonth = new Date(year, month, 0).getDate();
+    const defaultEndIso = `${year}-${String(month).padStart(2, '0')}-${String(daysInMonth).padStart(2, '0')}`;
 
     const startDate = req.query.start_date || null;
     let endDate = req.query.end_date || null;
-    if (isCurrentMonth && (!endDate || endDate > todayIso)) {
-      endDate = todayIso;
+    if (!endDate) {
+      endDate = defaultEndIso;
     }
 
     const diary = await generateStaffDiary({ get, all, run }, staffId, year, month, startDate, endDate);
@@ -17253,28 +17329,69 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
         ]
       );
 
-      // Sync timings to ta_entries and nda_entries if present
-      if ((item.dep_time && item.dep_time !== '---') || (item.arr_time && item.arr_time !== '---')) {
+      // Sync train, stations, dates, and timings back to actual_train_runs, ta_entries, ta_approvals, and nda_entries
+      const resolvedDiaryIso = resolveIsoDateFromDocRow(month_year, item.date_str, item.date_iso);
+      const cleanDiaryDep = (item.dep_time && item.dep_time !== '---') ? String(item.dep_time).trim() : '';
+      const cleanDiaryArr = (item.arr_time && item.arr_time !== '---') ? String(item.arr_time).trim() : '';
+      const cleanDiaryTrain = String(item.train_no || '').trim();
+      const cleanDiaryFrom = String(item.from_station || '').trim();
+      const cleanDiaryTo = String(item.to_station || '').trim();
+
+      if (cleanDiaryTrain && resolvedDiaryIso) {
+        if (cleanDiaryFrom && cleanDiaryDep) {
+          await run(
+            `INSERT OR REPLACE INTO actual_train_runs (train_no, run_date, station_code, sched_arr, sched_dep, act_arr, act_dep, delay_arr_mins, delay_dep_mins, source)
+             VALUES (?, ?, ?, '---', ?, '---', ?, 0, 0, 'DIARY_SYNC')`,
+            [cleanDiaryTrain, resolvedDiaryIso, cleanDiaryFrom, cleanDiaryDep, cleanDiaryDep]
+          ).catch(() => {});
+        }
+        if (cleanDiaryTo && cleanDiaryArr) {
+          await run(
+            `INSERT OR REPLACE INTO actual_train_runs (train_no, run_date, station_code, sched_arr, sched_dep, act_arr, act_dep, delay_arr_mins, delay_dep_mins, source)
+             VALUES (?, ?, ?, ?, '---', ?, '---', 0, 0, 'DIARY_SYNC')`,
+            [cleanDiaryTrain, resolvedDiaryIso, cleanDiaryTo, cleanDiaryArr, cleanDiaryArr]
+          ).catch(() => {});
+        }
+      }
+
+      if (cleanDiaryDep || cleanDiaryArr || cleanDiaryTrain) {
         await run(
           `UPDATE ta_entries 
-           SET dep_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE dep_time END,
-               arr_time = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE arr_time END
-           WHERE staff_id = ? AND month_year = ? AND (row_order = ? OR (date_str = ? AND train_no = ?))`,
+           SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+               arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END,
+               from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+               to_station = CASE WHEN ? != '' THEN ? ELSE to_station END
+           WHERE staff_id = ? AND month_year = ? AND (date_str = ? OR duty_date = ?) AND (train_no = ? OR row_order = ?)`,
           [
-            item.dep_time || '', item.dep_time || '', item.dep_time || '',
-            item.arr_time || '', item.arr_time || '', item.arr_time || '',
-            staffId, month_year, i + 1, item.date_str || '', item.train_no || ''
+            cleanDiaryDep, cleanDiaryDep,
+            cleanDiaryArr, cleanDiaryArr,
+            cleanDiaryFrom, cleanDiaryFrom,
+            cleanDiaryTo, cleanDiaryTo,
+            staffId, month_year, item.date_str || '', resolvedDiaryIso || '', cleanDiaryTrain, i + 1
           ]
         ).catch(() => { });
+        if (resolvedDiaryIso && cleanDiaryTrain) {
+          await run(
+            `UPDATE ta_approvals
+             SET dep_time = CASE WHEN ? != '' THEN ? ELSE dep_time END,
+                 arr_time = CASE WHEN ? != '' THEN ? ELSE arr_time END
+             WHERE staff_id = ? AND (duty_date = ? OR date_str = ?) AND train_no = ?`,
+            [cleanDiaryDep, cleanDiaryDep, cleanDiaryArr, cleanDiaryArr, staffId, resolvedDiaryIso, item.date_str || '', cleanDiaryTrain]
+          ).catch(() => {});
+        }
         await run(
           `UPDATE nda_entries 
-           SET act_dep = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE act_dep END,
-               act_arr = CASE WHEN ? != '' AND ? != '---' THEN ? ELSE act_arr END
-           WHERE staff_id = ? AND month_year = ? AND (row_order = ? OR (date_str = ? AND train_no = ?))`,
+           SET act_dep = CASE WHEN ? != '' THEN ? ELSE act_dep END,
+               act_arr = CASE WHEN ? != '' THEN ? ELSE act_arr END,
+               from_station = CASE WHEN ? != '' THEN ? ELSE from_station END,
+               to_station = CASE WHEN ? != '' THEN ? ELSE to_station END
+           WHERE staff_id = ? AND month_year = ? AND date_str = ? AND (train_no = ? OR row_order = ?)`,
           [
-            item.dep_time || '', item.dep_time || '', item.dep_time || '',
-            item.arr_time || '', item.arr_time || '', item.arr_time || '',
-            staffId, month_year, i + 1, item.date_str || '', item.train_no || ''
+            cleanDiaryDep, cleanDiaryDep,
+            cleanDiaryArr, cleanDiaryArr,
+            cleanDiaryFrom, cleanDiaryFrom,
+            cleanDiaryTo, cleanDiaryTo,
+            staffId, month_year, item.date_str || '', cleanDiaryTrain, i + 1
           ]
         ).catch(() => { });
       }

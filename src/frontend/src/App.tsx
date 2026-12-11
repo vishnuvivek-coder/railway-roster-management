@@ -3582,8 +3582,14 @@ export default function App() {
     if (activeTab === 'audit') fetchAuditLogs();
     try {
       window.dispatchEvent(new CustomEvent('railway_duty_allotment_updated'));
+      window.dispatchEvent(new CustomEvent('railway_ta_updated', {
+        detail: { source: 'duty_edit', timestamp: Date.now() }
+      }));
+      window.dispatchEvent(new CustomEvent('railway_diary_updated', {
+        detail: { source: 'duty_edit', timestamp: Date.now() }
+      }));
       window.dispatchEvent(new CustomEvent('railway_roster_data_updated', {
-        detail: { timestamp: Date.now() }
+        detail: { source: 'duty_edit', timestamp: Date.now() }
       }));
     } catch (e) {}
   };
