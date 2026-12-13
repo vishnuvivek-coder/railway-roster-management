@@ -258,6 +258,22 @@ export default function TrainPickerModal({
     }
   }, [fromDate, toDate]);
 
+  const currentDutyTrainKey = useMemo(() => {
+    const raw = String(currentDuty || '').trim().toUpperCase();
+    if (!raw || ['REST', 'OFF', 'SPARE', 'SPARE (HQ)', 'STANDBY', 'AVL', 'LEAVE', 'SICK', 'CR', 'ABSENT'].some(k => raw === k || raw.startsWith(k + ' '))) {
+      return '';
+    }
+    const matches = raw.match(/\b\d{4,5}[A-Z]?\b/g) || [];
+    return Array.from(new Set(matches)).sort().join(',');
+  }, [currentDuty]);
+
+  const getItemTrainKey = (item: TrainPickerItem | null) => {
+    if (!item || STANDARD_STATUS_META[item.type]) return '';
+    const combined = [item.train_numbers, item.train_out, item.train_return].filter(Boolean).join(' ').toUpperCase();
+    const matches = combined.match(/\b\d{4,5}[A-Z]?\b/g) || [];
+    return Array.from(new Set(matches)).sort().join(',');
+  };
+
   const isDateRangeStatusSelected = Boolean(
     selectedItem && ['LEAVE', 'SICK', 'CR', 'REST', 'OD', 'ABSENT', 'AVAILABLE'].includes(selectedItem.type)
   );
@@ -359,6 +375,19 @@ export default function TrainPickerModal({
     if (isDateRangeStatusSelected && fromDate && toDate && toDate < fromDate) {
       setErrorMsg('To Date cannot be earlier than From Date.');
       return;
+    }
+
+    if (editScope === 'SINGLE_DAY' && !isDateRangeStatusSelected && currentDutyTrainKey) {
+      const candidateKey = activeCategory === 'CUSTOM'
+        ? Array.from(new Set([customTrainOut, customTrainReturn].join(' ').toUpperCase().match(/\b\d{4,5}[A-Z]?\b/g) || [])).sort().join(',')
+        : getItemTrainKey(selectedItem);
+      if (candidateKey && candidateKey === currentDutyTrainKey) {
+        const trDesc = activeCategory === 'CUSTOM'
+          ? customTrainOut.trim()
+          : (selectedItem?.train_numbers || selectedItem?.train_out || '');
+        setErrorMsg(`Already assigned: Train ${trDesc} is already assigned on ${dateFormatted || date}.`);
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -1106,6 +1135,7 @@ export default function TrainPickerModal({
                   const statusMeta = STANDARD_STATUS_META[item.type];
                   const isStandardStatus = Boolean(statusMeta);
                   const routeLabel = formatRouteFallback(item);
+                  const isAlreadyAssigned = !isStandardStatus && Boolean(currentDutyTrainKey) && getItemTrainKey(item) === currentDutyTrainKey;
 
                   let borderCol = 'rgba(255, 255, 255, 0.08)';
                   let bgCol = 'rgba(255, 255, 255, 0.025)';
@@ -1113,6 +1143,9 @@ export default function TrainPickerModal({
                   if (isSelected) {
                     borderCol = '#fbbf24';
                     bgCol = 'rgba(212, 161, 92, 0.16)';
+                  } else if (isAlreadyAssigned) {
+                    borderCol = 'rgba(239, 68, 68, 0.45)';
+                    bgCol = 'rgba(239, 68, 68, 0.08)';
                   } else if (statusMeta) {
                     borderCol = statusMeta.border;
                     bgCol = statusMeta.bg;
@@ -1125,7 +1158,14 @@ export default function TrainPickerModal({
                   return (
                     <div
                       key={item.id}
-                      onClick={() => setSelectedItem(item)}
+                      onClick={() => {
+                        setSelectedItem(item);
+                        if (isAlreadyAssigned && editScope === 'SINGLE_DAY') {
+                          setErrorMsg(`Already assigned: Train ${item.train_numbers || item.train_out} is already assigned on ${dateFormatted || date}.`);
+                        } else {
+                          setErrorMsg('');
+                        }
+                      }}
                       style={{
                         border: `1.5px solid ${borderCol}`,
                         background: bgCol,
@@ -1233,6 +1273,22 @@ export default function TrainPickerModal({
                               }}
                             >
                               {item.total_days === 3 ? '3-Day Non-Daily' : '2-Day Non-Daily'}
+                            </span>
+                          )}
+
+                          {isAlreadyAssigned && (
+                            <span
+                              style={{
+                                fontSize: '0.66rem',
+                                fontWeight: 800,
+                                padding: '2px 7px',
+                                borderRadius: '5px',
+                                background: 'rgba(239, 68, 68, 0.2)',
+                                color: '#fca5a5',
+                                border: '1px solid rgba(239, 68, 68, 0.45)'
+                              }}
+                            >
+                              ✓ Already Assigned
                             </span>
                           )}
 

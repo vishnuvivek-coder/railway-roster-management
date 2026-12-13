@@ -2610,7 +2610,8 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
               });
               if (overrideDuty && (overrideDuty.status === 'EXTRA_CREW' || overrideDuty.extra_train_no)) {
                 const trNo = overrideDuty.extra_train_no || overrideDuty.reason || 'EXTRA';
-                const ndMatch = getMultiDayNonDailyMatch(trNo);
+                const isSingleDayOv = overrideDuty.shifted_place === 'SINGLE_DAY_ONLY' || directOverride?.shifted_place === 'SINGLE_DAY_ONLY';
+                const ndMatch = !isSingleDayOv ? getMultiDayNonDailyMatch(trNo) : null;
                 if (ndMatch) {
                   lastAssignedNonDaily = { service: ndMatch, dayIndex: 1, totalDays: ndMatch.totalDays };
                 } else {
@@ -2619,8 +2620,7 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
                 lastAssignedLink = null;
               } else {
                 lastAssignedNonDaily = null;
-                lastAssignedLink = linkNum;
-                lastTargetCat = overrideDuty?.target_category_id || (linkNum > 21 && category.id === 4 ? 2 : (category.id === 4 ? 1 : category.id));
+                lastAssignedLink = null;
               }
             }
           }

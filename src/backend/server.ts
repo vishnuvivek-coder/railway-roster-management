@@ -7500,6 +7500,17 @@ app.post('/api/duty/change-status', authenticateToken, requireAdminOrSelfStaff('
         const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff_id, date]);
 
         const preserveOriginalLink = Boolean(req.body.preserve_original_link);
+        if (!req.body.assign_entire_set && targetLink !== null) {
+          const dupCheck = await checkTrainAlreadyAssignedOnDate(staff, category, date, {
+            targetLink,
+            targetCatId: resolvedTargetCat,
+            targetTrains: extractNormalizedTrainCodes(req.body.train_out, req.body.train_return, req.body.duty_label),
+            preserveMorningIntact: preserveOriginalLink
+          });
+          if (dupCheck.alreadyAssigned) {
+            return res.status(409).json({ error: dupCheck.message, code: 'ALREADY_ASSIGNED' });
+          }
+        }
         const bookingReason = preserveOriginalLink
           ? (reason || `Booked to Link #${targetLink} (Morning Link #${originalLink} kept intact)`)
           : (reason || `Changed to Link ${targetLink === null ? 'REST' : targetLink}`);
@@ -9774,6 +9785,18 @@ app.post('/api/duty/drag-assign-train', requireAdmin, async (req, res) => {
     const effectiveTargetCat = isExtraCrew
       ? staff.category_id
       : ((parsedTargetCat && parsedTargetCat !== 4) ? parsedTargetCat : (staff.category_id === 1 ? 1 : 2));
+
+    if (!req.body.assign_entire_set) {
+      const dupCheck = await checkTrainAlreadyAssignedOnDate(staff, cat, date, {
+        targetLink: effectiveLink,
+        targetCatId: effectiveTargetCat,
+        targetTrains: extractNormalizedTrainCodes(target_train),
+        preserveMorningIntact: Boolean(keep_link_intact)
+      });
+      if (dupCheck.alreadyAssigned) {
+        return res.status(409).json({ error: dupCheck.message, code: 'ALREADY_ASSIGNED' });
+      }
+    }
     const shiftedFromLinkVal = keep_link_intact ? null : (source_link || origLink || null);
     const shiftedFromTrainVal = keep_link_intact ? null : (source_train || null);
     const shiftedPlace = isExtraCrew ? 'EXTRA_DOWN_BELOW' : `Link #${effectiveLink}`;
@@ -10086,6 +10109,14 @@ app.post('/api/duty/assign-non-daily-train', authenticateToken, requireAdminOrSe
 
     const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, date]);
     const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff.id, date]);
+
+    const dupCheck = await checkTrainAlreadyAssignedOnDate(staff, cat, date, {
+      targetTrains: extractNormalizedTrainCodes(finalTrainNo),
+      preserveMorningIntact: Boolean(keep_link_intact)
+    });
+    if (dupCheck.alreadyAssigned) {
+      return res.status(409).json({ error: dupCheck.message, code: 'ALREADY_ASSIGNED' });
+    }
 
     const shiftedFromLinkVal = keep_link_intact ? null : (source_link || null);
     const reason = keep_link_intact
@@ -10806,6 +10837,116 @@ app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
   }
 });
 
+const extractNormalizedTrainCodes = (...inputs: any[]): string[] => {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of inputs) {
+    if (!raw) continue;
+    const matches = String(raw).toUpperCase().match(/\b\d{4,5}[A-Z]?\b/g) || [];
+    for (const m of matches) {
+      if (!seen.has(m)) {
+        seen.add(m);
+        out.push(m);
+      }
+    }
+  }
+  return out;
+};
+
+async function checkTrainAlreadyAssignedOnDate(
+  staff: any,
+  cat: any,
+  targetDate: string,
+  candidate: {
+    targetLink?: number | null;
+    targetCatId?: number | null;
+    targetTrains?: string[];
+    preserveMorningIntact?: boolean;
+  }
+): Promise<{ alreadyAssigned: boolean; message?: string }> {
+  const { targetLink = null, targetCatId = null, targetTrains = [], preserveMorningIntact = false } = candidate;
+  if (targetLink === null && targetTrains.length === 0) return { alreadyAssigned: false };
+
+  const existingOv = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
+  const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
+
+  const mCode = existingMuster ? String(existingMuster.code || '').toUpperCase().trim() : '';
+  if (['CL', 'CCL', 'SCL', 'LAP', 'LHAP', 'SICK', 'CR', 'R', 'O', 'OD', 'L', 'S'].includes(mCode)) {
+    return { alreadyAssigned: false };
+  }
+  if (existingOv && (['LEAVE', 'SICK', 'CR', 'REST', 'ABSENT', 'MARK_LATER', 'AVAILABLE_FOR_BOOKING'].includes(existingOv.status) || existingOv.leave_type)) {
+    return { alreadyAssigned: false };
+  }
+
+  let activeLink: number | null = null;
+  let activeCat: number | null = staff.category_id;
+  let activeTrains: string[] = [];
+
+  if (existingOv) {
+    const ovRmkLower = String(existingOv.reason || '').toLowerCase();
+    const curKeepIntact =
+      (existingOv.shifted_from_link === null || existingOv.shifted_from_link === undefined) &&
+      (ovRmkLower.includes('kept intact') || ovRmkLower.includes('completed morning link') || ovRmkLower.includes('morning link'));
+    if (curKeepIntact !== Boolean(preserveMorningIntact)) {
+      return { alreadyAssigned: false };
+    }
+    if (existingOv.overridden_link_number !== null && existingOv.overridden_link_number !== undefined) {
+      activeLink = Number(existingOv.overridden_link_number);
+      activeCat = Number(existingOv.target_category_id || (staff.category_id === 1 ? 1 : 2));
+      const lDef = await getActiveLinkDef(activeCat, activeLink, targetDate);
+      activeTrains = extractNormalizedTrainCodes(existingOv.train_out, existingOv.train_return, existingOv.duty_label, lDef?.train_numbers);
+    } else if (existingOv.extra_train_no || existingOv.train_out || existingOv.duty_label || existingOv.advance_train_no) {
+      activeTrains = extractNormalizedTrainCodes(existingOv.extra_train_no, existingOv.train_out, existingOv.train_return, existingOv.duty_label, existingOv.advance_train_no);
+    }
+  } else if (staff.category_id === 4) {
+    const lrRow = await get('SELECT * FROM lr_sheet_records WHERE staff_id = ? AND date = ?', [staff.id, targetDate]);
+    const lrCode = lrRow ? String(lrRow.duty_code || '').trim() : '';
+    if (!lrCode || ['AVL', 'REST_HQ', 'SPARE', 'R', 'REST', 'L', 'S', 'CR', 'O', 'P'].includes(lrCode.toUpperCase())) {
+      return { alreadyAssigned: false };
+    }
+    const mLk = lrCode.match(/^(?:LINK\s*#?|L-)(\d+)$/i);
+    if (mLk) {
+      activeLink = parseInt(mLk[1], 10);
+      const lDef = await getActiveLinkDef(staff.category_id === 1 ? 1 : 2, activeLink, targetDate);
+      activeTrains = extractNormalizedTrainCodes(lDef?.train_numbers);
+    } else {
+      activeTrains = extractNormalizedTrainCodes(lrCode);
+    }
+  } else if (cat) {
+    const catParams = getCategoryParamsForDate(cat, targetDate);
+    const dayOffset = getDayOffset(catParams.anchor_date, targetDate);
+    const origLink = getBaseLinkNumber(staff.row_position || 1, dayOffset, catParams.cycle_length);
+    if (origLink !== null) {
+      const lDef = await getActiveLinkDef(staff.category_id, origLink, targetDate);
+      if (lDef && !lDef.is_rest) {
+        activeLink = Number(origLink);
+        activeCat = Number(staff.category_id);
+        activeTrains = extractNormalizedTrainCodes(lDef.train_numbers);
+      }
+    }
+  }
+
+  const sameLink =
+    targetLink !== null &&
+    activeLink !== null &&
+    Number(targetLink) === Number(activeLink) &&
+    Number(targetCatId || staff.category_id) === Number(activeCat || staff.category_id);
+  const targetSorted = [...targetTrains].sort().join(',');
+  const activeSorted = [...activeTrains].sort().join(',');
+  const sameTrains = targetTrains.length > 0 && activeTrains.length > 0 && targetSorted === activeSorted;
+
+  if (sameLink || sameTrains) {
+    const displayLabel = targetLink
+      ? `Link #${targetLink}${targetTrains.length ? ` (Tr. ${targetTrains.join('/')})` : ''}`
+      : `Train ${targetTrains.join('/')}`;
+    return {
+      alreadyAssigned: true,
+      message: `Already assigned: ${displayLabel} is already assigned to ${staff.name} on ${formatDateDisplay(targetDate)}.`
+    };
+  }
+  return { alreadyAssigned: false };
+}
+
 // ============================================================================
 // [ENDPOINT DATA-FLOW] POST /api/duty/self-edit-duty
 //   • Module          : Daily Summary & Train Selection (Employee Self-Service & Admin)
@@ -11084,6 +11225,36 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       }
     }
 
+    const isWorkingDutyEdit = ['REGULAR_LINK', 'NON_DAILY', 'CUSTOM_TRAIN'].includes(normDutyType);
+    const keepMorningLink = Boolean(req.body.preserve_original_link || req.body.keep_link_intact);
+    if (isWorkingDutyEdit && datesToUpdate.length > 0) {
+      let conflictCount = 0;
+      let firstConflictMsg = '';
+      for (let dIdx = 0; dIdx < datesToUpdate.length; dIdx++) {
+        const targetDate = datesToUpdate[dIdx];
+        const daySpec = beatDaySchedule[dIdx] || {
+          targetLink,
+          finalTrainOut,
+          finalTrainReturn,
+          dutyLabel,
+          extraTrainNo
+        };
+        const dupRes = await checkTrainAlreadyAssignedOnDate(staff, cat, targetDate, {
+          targetLink: daySpec.targetLink,
+          targetCatId,
+          targetTrains: extractNormalizedTrainCodes(daySpec.finalTrainOut, daySpec.finalTrainReturn, daySpec.extraTrainNo, daySpec.dutyLabel),
+          preserveMorningIntact: keepMorningLink
+        });
+        if (dupRes.alreadyAssigned) {
+          conflictCount++;
+          if (!firstConflictMsg) firstConflictMsg = dupRes.message || 'Already assigned on selected date.';
+        }
+      }
+      if (conflictCount === datesToUpdate.length && firstConflictMsg) {
+        return res.status(409).json({ error: firstConflictMsg, code: 'ALREADY_ASSIGNED' });
+      }
+    }
+
     const undoSnapshots: any[] = [];
     for (let dIdx = 0; dIdx < datesToUpdate.length; dIdx++) {
       const targetDate = datesToUpdate[dIdx];
@@ -11109,16 +11280,16 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
       });
 
       const isSelfDutyReplacement = ['CHANGED_LINK', 'EXTRA_CREW'].includes(daySpec.linkStatus);
-      const keepMorningLink = Boolean(req.body.preserve_original_link || req.body.keep_link_intact);
       const selfShiftedFromLink = (!keepMorningLink && isSelfDutyReplacement) ? (origLink || null) : null;
+      const selfShiftedPlace = (effectiveScope === 'SINGLE_DAY' && isSelfDutyReplacement) ? 'SINGLE_DAY_ONLY' : null;
 
       await run(
         `INSERT INTO overrides (
           staff_id, date, original_link_number, overridden_link_number, status,
           substitute_staff_id, substitute_name, reason, target_category_id,
           train_out, coach_out, train_return, coach_return, duty_label,
-          extra_train_no, is_extra, leave_type, shifted_from_link, advance_train_no, is_advance_duty
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, NULL, 0)
+          extra_train_no, is_extra, leave_type, shifted_from_link, shifted_place, advance_train_no, is_advance_duty
+        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?, NULL, 0)
         ON CONFLICT(staff_id, date) DO UPDATE SET
           overridden_link_number = excluded.overridden_link_number,
           status = excluded.status,
@@ -11133,6 +11304,7 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
           train_return = excluded.train_return,
           duty_label = excluded.duty_label,
           shifted_from_link = excluded.shifted_from_link,
+          shifted_place = excluded.shifted_place,
           advance_train_no = NULL,
           is_advance_duty = 0`,
         [
@@ -11149,7 +11321,8 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
           daySpec.extraTrainNo,
           daySpec.isExtra,
           effectiveLeaveType,
-          selfShiftedFromLink
+          selfShiftedFromLink,
+          selfShiftedPlace
         ]
       );
 
@@ -12805,7 +12978,7 @@ app.get('/api/roster', async (req, res) => {
               const rawCat = directOv.target_category_id ? parseInt(directOv.target_category_id, 10) : null;
               targetCatId = (rawCat && rawCat !== 4) ? rawCat : (staff.category_id === 1 ? 1 : 2);
               status = directOv.status || 'DUTY';
-              lastAssignedLink = linkNum;
+              lastAssignedLink = null;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
             } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no || directOv.status === 'SHIFTED' || directOv.train_out || directOv.duty_label) {
@@ -12814,7 +12987,8 @@ app.get('/api/roster', async (req, res) => {
               lastAssignedLink = null;
               const fallbackTrainText = directOv.train_out ? (directOv.train_return ? `${directOv.train_out} / ${directOv.train_return}` : directOv.train_out) : directOv.duty_label;
               const trainStr = directOv.extra_train_no || directOv.shifted_place || fallbackTrainText || directOv.reason || 'EXTRA';
-              const ndMatch = getMultiDayNonDailyMatch(trainStr);
+              const isSingleDayOnlyOv = directOv.shifted_place === 'SINGLE_DAY_ONLY';
+              const ndMatch = !isSingleDayOnlyOv ? getMultiDayNonDailyMatch(trainStr) : null;
               if (ndMatch) {
                 if (ndMatch.isReturn || directOv.shifted_place === 'NON_DAILY_RETURN') {
                   customTrainNo = `${ndMatch.outTrain}/${ndMatch.returnTrain}`;
@@ -12905,7 +13079,7 @@ app.get('/api/roster', async (req, res) => {
                 : ((rawRegCat && rawRegCat !== 4) ? rawRegCat : (staff.category_id === 1 ? 1 : 2));
               status = 'SUBSTITUTE';
               overrideReason = subOv.reason || `Substitute for ${subOv.regular_staff_name || 'Staff'} on Link #${linkNum} (${subOv.leave_type || subOv.status || 'Leave'})`;
-              lastAssignedLink = linkNum;
+              lastAssignedLink = null;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
             } else {
@@ -13024,7 +13198,7 @@ app.get('/api/roster', async (req, res) => {
                 isRest = false;
                 isOverridden = true;
                 overrideReason = lrRec.remarks || `Daily Duty: Link #${linkNum}`;
-                lastAssignedLink = linkNum;
+                lastAssignedLink = null;
                 lastTargetCat = targetCatId;
                 lastAssignedNonDaily = null;
               } else {
@@ -13042,7 +13216,7 @@ app.get('/api/roster', async (req, res) => {
                   isRest = false;
                   isOverridden = true;
                   overrideReason = lrRec.remarks || `Daily Duty: Train ${code} (Link #${linkNum})`;
-                  lastAssignedLink = linkNum;
+                  lastAssignedLink = null;
                   lastTargetCat = targetCatId;
                   lastAssignedNonDaily = null;
                 } else {
@@ -13088,7 +13262,7 @@ app.get('/api/roster', async (req, res) => {
                   status = 'DUTY';
                   isRest = false;
                   overrideReason = earn.remarks || `Daily Duty Allotment: Link #${linkNum}`;
-                  lastAssignedLink = linkNum;
+                  lastAssignedLink = null;
                   lastTargetCat = targetCatId;
                   lastAssignedNonDaily = null;
                 } else {
@@ -13293,7 +13467,7 @@ app.get('/api/roster', async (req, res) => {
               linkNum = directOv.overridden_link_number;
               targetCatId = directOv.target_category_id || (currentCatId === 1 ? 1 : 2);
               status = directOv.status || 'CHANGED_LINK';
-              lastAssignedLink = linkNum;
+              lastAssignedLink = null;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
             } else if (directOv.status === 'EXTRA_CREW' || directOv.extra_train_no || directOv.train_out || directOv.duty_label) {
@@ -13302,7 +13476,8 @@ app.get('/api/roster', async (req, res) => {
               lastAssignedLink = null;
               const fallbackTrainText = directOv.train_out ? (directOv.train_return ? `${directOv.train_out}/${directOv.train_return}` : directOv.train_out) : directOv.duty_label;
               const trainStr = directOv.extra_train_no || fallbackTrainText || directOv.reason || 'EXTRA';
-              const ndMatch = getMultiDayNonDailyMatch(trainStr);
+              const isSingleDayOnlyOv = directOv.shifted_place === 'SINGLE_DAY_ONLY';
+              const ndMatch = !isSingleDayOnlyOv ? getMultiDayNonDailyMatch(trainStr) : null;
               if (ndMatch) {
                 customTrainNo = `${ndMatch.outTrain}/${ndMatch.returnTrain}`;
                 customFrom = ndMatch.from || 'GNT';
@@ -13376,7 +13551,7 @@ app.get('/api/roster', async (req, res) => {
               targetCatId = subOv.target_category_id || (subOv.regular_staff_category || (currentCatId === 1 ? 1 : 2));
               status = 'DUTY';
               overrideReason = subOv.reason || `Substitute for ${subOv.regular_staff_name || 'Staff'} on Link #${linkNum}`;
-              lastAssignedLink = linkNum;
+              lastAssignedLink = null;
               lastTargetCat = targetCatId;
               lastAssignedNonDaily = null;
             }
