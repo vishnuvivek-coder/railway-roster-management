@@ -2625,9 +2625,25 @@ async function generatePendingTaClaimsForMonth(db, year, month, staffId = null) 
             }
           }
 
-          // If staff completed a morning link duty arrival at HQ (e.g. Tr 17262 arriving GNT)
-          // and also has a booked/substitute duty on this date, retain both duties!
-          if (origLinkNum && !origIsRest && category.id !== 4 && overrideDuty) {
+          // Only retain a prior morning link arrival at HQ (e.g. Tr 17262 / 17244 arriving GNT)
+          // when the override EXPLICITLY kept the morning link intact (preserve_original_link / keep_link_intact).
+          // When the employee's link was changed/replaced (CHANGED_LINK / self-edit / Shift Staff),
+          // only the changed train(s) should be recorded in TA and the previous link's train must be excluded.
+          const ovReasonLower = String(overrideDuty?.reason || directOverride?.reason || '').toLowerCase();
+          const musterRmkLower = String(muster?.remarks || '').toLowerCase();
+          const shiftedFromLinkVal = overrideDuty?.shifted_from_link ?? directOverride?.shifted_from_link ?? null;
+          const isExplicitMorningPreserved = Boolean(
+            overrideDuty &&
+            (shiftedFromLinkVal === null || shiftedFromLinkVal === undefined) &&
+            (
+              ovReasonLower.includes('kept intact') ||
+              ovReasonLower.includes('completed morning link') ||
+              ovReasonLower.includes('morning link') ||
+              musterRmkLower.includes('completed morning link') ||
+              musterRmkLower.includes('kept intact')
+            )
+          );
+          if (origLinkNum && !origIsRest && category.id !== 4 && isExplicitMorningPreserved) {
             const origLinkDef = linkMap[`${category.id}_${origLinkNum}`] || linkMap[origLinkNum];
             if (origLinkDef && !origLinkDef.is_rest) {
               const rawMorningRows = getDutyRowsForLinkNumber(category.id, origLinkNum, origLinkDef, dateStrIso);
@@ -3015,11 +3031,32 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
     const sRows = savedByDateRaw[dIso];
     const aRows = approvedByDate[dIso];
     if (!aRows || aRows.length === 0) return;
+    const savedSet = sRows.map(r => String(r.train_no || '').trim()).filter(Boolean).sort().join(',');
+    const freshSet = aRows.map(c => String(c.train_no || '').trim()).filter(Boolean).sort().join(',');
+    const ovForDate = staffOverrideMap[dIso];
+    const ovReasonLower = String(ovForDate?.reason || '').toLowerCase();
+    const musterForDateRmk = String(musterMap[dIso]?.remarks || '').toLowerCase();
+    const isExplicitMorningKeep = Boolean(
+      ovForDate &&
+      (ovForDate.shifted_from_link === null || ovForDate.shifted_from_link === undefined) &&
+      (
+        ovReasonLower.includes('kept intact') ||
+        ovReasonLower.includes('completed morning link') ||
+        ovReasonLower.includes('morning link') ||
+        musterForDateRmk.includes('completed morning link') ||
+        musterForDateRmk.includes('kept intact')
+      )
+    );
+    const hasStaleMorningRow = sRows.some(r => String(r.remarks || '').trim() === 'Completed Morning Link Duty') && !isExplicitMorningKeep;
+    const hasDutyOvChange = Boolean(ovForDate && ['CHANGED_LINK', 'SHIFTED', 'EXTRA_CREW', 'SUBSTITUTE', 'UTILISED_ADVANCE'].includes(ovForDate.status));
+    const hasNoManualAdditions = sRows.every(r => !String(r.remarks || '').toLowerCase().includes('manual'));
+    if (hasStaleMorningRow || (hasDutyOvChange && hasNoManualAdditions && freshSet && savedSet && freshSet !== savedSet)) {
+      staleLinkDates.add(dIso);
+      return;
+    }
     const allSavedRegular = sRows.every(r => !r.remarks || r.remarks.trim() === 'Regular Cyclic Duty');
     const allFreshRegular = aRows.every(c => !c.remarks || c.remarks.trim() === 'Regular Cyclic Duty');
     if (allSavedRegular && allFreshRegular) {
-      const savedSet = sRows.map(r => String(r.train_no || '').trim()).filter(Boolean).sort().join(',');
-      const freshSet = aRows.map(c => String(c.train_no || '').trim()).filter(Boolean).sort().join(',');
       const hasLegacyAmaravati = sRows.some(r => ['18047', '18048', '17226', '57201', '67230'].includes(String(r.train_no || '').trim()));
       const freshIsDifferentNonAmaravati = freshSet && freshSet !== savedSet && !aRows.some(c => ['18047', '18048', '17226', '57201', '67230'].includes(String(c.train_no || '').trim()));
       if (hasLegacyAmaravati && freshIsDifferentNonAmaravati) {

@@ -6409,13 +6409,16 @@ app.post('/api/overrides', requireAdmin, async (req, res) => {
     const existingOverride = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff_id, date]);
     const existingMuster = await get('SELECT * FROM muster_records WHERE staff_id = ? AND date = ?', [staff_id, date]);
 
+    const preserveOriginal = Boolean(req.body.preserve_original_link || req.body.keep_link_intact);
+    const shiftedFromLinkVal = preserveOriginal ? null : (originalLink || null);
+
     // Upsert override
     await run(
-      `INSERT INTO overrides (staff_id, date, original_link_number, overridden_link_number, reason, target_category_id) 
-       VALUES (?, ?, ?, ?, ?, ?) 
+      `INSERT INTO overrides (staff_id, date, original_link_number, overridden_link_number, reason, target_category_id, shifted_from_link) 
+       VALUES (?, ?, ?, ?, ?, ?, ?) 
        ON CONFLICT(staff_id, date) 
-       DO UPDATE SET overridden_link_number = excluded.overridden_link_number, reason = excluded.reason, target_category_id = excluded.target_category_id`,
-      [staff_id, date, originalLink, overridden_link_number, reason, target_category_id || null]
+       DO UPDATE SET overridden_link_number = excluded.overridden_link_number, reason = excluded.reason, target_category_id = excluded.target_category_id, shifted_from_link = excluded.shifted_from_link`,
+      [staff_id, date, originalLink, overridden_link_number, reason, target_category_id || null, shiftedFromLinkVal]
     );
 
     // Multi-module synchronization
@@ -7650,12 +7653,13 @@ app.post('/api/duty/change-status', authenticateToken, requireAdminOrSelfStaff('
 
               // Check if this date was a scheduled REST day for this staff member
               let isNextDayRest = false;
+              let nextOrigLink: any = null;
               const nextDObj = new Date(nextDateStr + 'T12:00:00');
               const nextDayOfWeek = dayNames[nextDObj.getDay()];
               if (staff.rest_day && staff.rest_day.toUpperCase() === nextDayOfWeek) isNextDayRest = true;
               if (staff.category_id !== 4) {
                 const nextDayOffset = getDayOffset(category.anchor_date, nextDateStr);
-                const nextOrigLink = getBaseLinkNumber(staff.row_position, nextDayOffset, category.cycle_length);
+                nextOrigLink = getBaseLinkNumber(staff.row_position, nextDayOffset, category.cycle_length);
                 const nextLinkDef = await getActiveLinkDef(staff.category_id, nextOrigLink, nextDateStr);
                 if (nextOrigLink === null || (nextLinkDef && nextLinkDef.is_rest === 1)) isNextDayRest = true;
               }
@@ -7664,14 +7668,15 @@ app.post('/api/duty/change-status', authenticateToken, requireAdminOrSelfStaff('
               const nextReason = `Assigned Link #${remLinkNum} (Day ${k + 2} of Link #${targetLink})${restRemark}`;
 
               await run(
-                `INSERT INTO overrides (staff_id, date, original_link_number, overridden_link_number, status, substitute_staff_id, substitute_name, reason, target_category_id)
-               VALUES (?, ?, NULL, ?, 'CHANGED_LINK', NULL, NULL, ?, ?)
+                `INSERT INTO overrides (staff_id, date, original_link_number, overridden_link_number, status, substitute_staff_id, substitute_name, reason, target_category_id, shifted_from_link)
+               VALUES (?, ?, ?, ?, 'CHANGED_LINK', NULL, NULL, ?, ?, ?)
                ON CONFLICT(staff_id, date) DO UPDATE SET
                  overridden_link_number = excluded.overridden_link_number,
                  status = 'CHANGED_LINK',
                  reason = excluded.reason,
-                 target_category_id = excluded.target_category_id`,
-                [staff.id, nextDateStr, remLinkNum, nextReason, resolvedTargetCat]
+                 target_category_id = excluded.target_category_id,
+                 shifted_from_link = excluded.shifted_from_link`,
+                [staff.id, nextDateStr, nextOrigLink, remLinkNum, nextReason, resolvedTargetCat, preserveOriginalLink ? null : (nextOrigLink || null)]
               );
 
               await run(
@@ -11103,13 +11108,17 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
         muster: existingMuster || null
       });
 
+      const isSelfDutyReplacement = ['CHANGED_LINK', 'EXTRA_CREW'].includes(daySpec.linkStatus);
+      const keepMorningLink = Boolean(req.body.preserve_original_link || req.body.keep_link_intact);
+      const selfShiftedFromLink = (!keepMorningLink && isSelfDutyReplacement) ? (origLink || null) : null;
+
       await run(
         `INSERT INTO overrides (
           staff_id, date, original_link_number, overridden_link_number, status,
           substitute_staff_id, substitute_name, reason, target_category_id,
           train_out, coach_out, train_return, coach_return, duty_label,
-          extra_train_no, is_extra, leave_type
-        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?)
+          extra_train_no, is_extra, leave_type, shifted_from_link, advance_train_no, is_advance_duty
+        ) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, NULL, 0)
         ON CONFLICT(staff_id, date) DO UPDATE SET
           overridden_link_number = excluded.overridden_link_number,
           status = excluded.status,
@@ -11122,7 +11131,10 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
           target_category_id = excluded.target_category_id,
           train_out = excluded.train_out,
           train_return = excluded.train_return,
-          duty_label = excluded.duty_label`,
+          duty_label = excluded.duty_label,
+          shifted_from_link = excluded.shifted_from_link,
+          advance_train_no = NULL,
+          is_advance_duty = 0`,
         [
           staff.id,
           targetDate,
@@ -11136,7 +11148,8 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
           daySpec.dutyLabel,
           daySpec.extraTrainNo,
           daySpec.isExtra,
-          effectiveLeaveType
+          effectiveLeaveType,
+          selfShiftedFromLink
         ]
       );
 
@@ -14781,8 +14794,12 @@ async function buildDailyViewPayload(rawTargetDateStr: string) {
         });
 
         const cyclicLinkNum = getBaseLinkNumber(staff.row_position, dayOffset, catCycleLength);
+        const ovRmkLower = String(override?.reason || '').toLowerCase();
+        const musterRmkLower = String(musterRecord?.remarks || '').toLowerCase();
+        const hasMorningIntactFlag = ovRmkLower.includes('kept intact') || ovRmkLower.includes('completed morning link') || ovRmkLower.includes('morning link') || musterRmkLower.includes('completed morning link') || musterRmkLower.includes('kept intact');
         const hasPreservedMorningLink = override && 
           override.shifted_from_link === null &&
+          hasMorningIntactFlag &&
           activeLink !== null &&
           cyclicLinkNum !== null &&
           parseInt(cyclicLinkNum, 10) !== parseInt(activeLink, 10) &&
