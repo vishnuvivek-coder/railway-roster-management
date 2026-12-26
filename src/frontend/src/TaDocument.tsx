@@ -150,6 +150,20 @@ export default function TaDocument({
   const month = propMonth !== undefined ? propMonth : internalMonth;
   const setMonth = propSetMonth || setInternalMonth;
 
+  // Selected row & "Add Row at Selected Place" state
+  const [selectedRowIndex, setSelectedRowIndex] = useState<number | null>(null);
+  const [showAddRowModal, setShowAddRowModal] = useState(false);
+  const [addAnchorIdx, setAddAnchorIdx] = useState<number>(0);
+  const [addPlacement, setAddPlacement] = useState<'BELOW' | 'ABOVE' | 'END'>('BELOW');
+  const [addDateOffsetDays, setAddDateOffsetDays] = useState<number>(0);
+  const [addTrainNo, setAddTrainNo] = useState('');
+  const [addFromStation, setAddFromStation] = useState('');
+  const [addToStation, setAddToStation] = useState('');
+  const [addDepTime, setAddDepTime] = useState('');
+  const [addArrTime, setAddArrTime] = useState('');
+  const [addTaB1, setAddTaB1] = useState('');
+  const [addRemarks, setAddRemarks] = useState('');
+
   // Period / Date Range state
   const [periodPreset, setPeriodPreset] = useState(() => {
     try {
@@ -940,41 +954,168 @@ export default function TaDocument({
     setEditableMeta(prev => ({ ...prev, [field]: val }));
   };
 
-  // Add an extra custom row
-  const handleAddRow = () => {
+  // Resolve date strings cleanly when shifting a row's date by deltaDays (0 = same day, 1 = next day)
+  const shiftRowDate = (baseRow, deltaDays = 0) => {
+    const rawIso = baseRow?.date_iso || baseRow?.duty_date;
+    let baseIso = (rawIso && /^\d{4}-\d{2}-\d{2}$/.test(rawIso)) ? rawIso : null;
+    if (!baseIso && baseRow?.date_str) {
+      const mDate = String(baseRow.date_str).trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+      if (mDate) {
+        const dd = mDate[1].padStart(2, '0');
+        const mm = mDate[2].padStart(2, '0');
+        const yyRaw = mDate[3];
+        const yyyy = yyRaw ? (yyRaw.length === 2 ? `20${yyRaw}` : yyRaw) : String(year);
+        baseIso = `${yyyy}-${mm}-${dd}`;
+      }
+    }
+    if (!baseIso) {
+      baseIso = `${year}-${String(month).padStart(2, '0')}-01`;
+    }
+    const [yNum, mNum, dNum] = baseIso.split('-').map(n => parseInt(n, 10));
+    const dt = new Date(Date.UTC(yNum, mNum - 1, dNum + (deltaDays || 0)));
+    const nextIso = dt.toISOString().slice(0, 10);
+    const [ny, nm, nd] = nextIso.split('-');
+    const nextStr = `${parseInt(nd, 10)}/${parseInt(nm, 10)}/${ny.slice(-2)}`;
+    return { date_str: nextStr, date_iso: nextIso, duty_date: nextIso };
+  };
+
+  // Insert a row at an exact index (Above, Below, or End) and re-sync row_order / ditto flags / TA totals
+  const insertRowAt = (insertIdx, rowValues: any = {}) => {
     if (!journalData) return;
     setHasUnsavedChanges(true);
-    const existing = journalData.rows || [];
-    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
-    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
-    const lastDateIso = lastRow?.date_iso || lastRow?.duty_date || `${year}-${String(month).padStart(2, '0')}-01`;
+    const existing = [...(journalData.rows || [])];
+    const safeIdx = Math.max(0, Math.min(existing.length, insertIdx));
+    const refRow =
+      rowValues._refRow ||
+      (safeIdx > 0 ? existing[safeIdx - 1] : existing[0]) ||
+      null;
+    const dateInfo = rowValues.date_str
+      ? {
+          date_str: rowValues.date_str,
+          date_iso: rowValues.date_iso || shiftRowDate(refRow, rowValues.dateOffsetDays || 0).date_iso,
+          duty_date: rowValues.duty_date || rowValues.date_iso || shiftRowDate(refRow, rowValues.dateOffsetDays || 0).duty_date
+        }
+      : shiftRowDate(refRow, rowValues.dateOffsetDays || 0);
+
+    const parsedManualTa = rowValues.ta_b1 !== undefined && rowValues.ta_b1 !== ''
+      ? parseFloat(rowValues.ta_b1)
+      : null;
+    const hasManualTa = parsedManualTa !== null && !isNaN(parsedManualTa);
 
     const newRow = {
       id: null,
-      row_order: existing.length + 1,
-      date_str: lastDate,
-      date_iso: lastDateIso,
-      duty_date: lastDateIso,
-      is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
-      train_no: '',
-      from_station: 'GNT',
-      to_station: '---',
-      dep_time: '',
-      arr_time: '',
+      row_order: safeIdx + 1,
+      date_str: dateInfo.date_str,
+      date_iso: dateInfo.date_iso,
+      duty_date: dateInfo.duty_date,
+      is_same_date_as_prev: false,
+      train_no: rowValues.train_no !== undefined ? rowValues.train_no : '',
+      from_station: rowValues.from_station !== undefined ? rowValues.from_station : '',
+      to_station: rowValues.to_station !== undefined ? rowValues.to_station : '',
+      dep_time: rowValues.dep_time !== undefined ? rowValues.dep_time : '',
+      arr_time: rowValues.arr_time !== undefined ? rowValues.arr_time : '',
       ta_a1: '',
       ta_a: '',
-      ta_b1: '',
+      ta_b1: hasManualTa ? String(parsedManualTa) : '',
       ta_ord: '',
-      days_claiming_ta: null,
+      days_claiming_ta: hasManualTa ? parsedManualTa : null,
+      is_manual_ta: hasManualTa,
       object_of_journey: '',
-      remarks: ''
+      remarks: rowValues.remarks !== undefined ? rowValues.remarks : ''
     };
 
-    const updated = [...existing, newRow];
+    const updated = [
+      ...existing.slice(0, safeIdx),
+      newRow,
+      ...existing.slice(safeIdx)
+    ].map((r, i) => ({
+      ...r,
+      row_order: i + 1
+    }));
+
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+
+    const withTa = recalculateAllJournalTa(updated);
+    const totalDays = withTa.reduce((sum, r) => sum + (parseFloat(r.ta_b1) || 0), 0);
+
     setJournalData({
       ...journalData,
-      rows: updated
+      rows: withTa,
+      total_days: Math.round(totalDays * 10) / 10
     });
+    setSelectedRowIndex(safeIdx);
+  };
+
+  // Delete a selected row cleanly
+  const handleDeleteRow = (rowIdx) => {
+    if (!journalData || !journalData.rows || rowIdx === null || rowIdx < 0 || rowIdx >= journalData.rows.length) return;
+    setHasUnsavedChanges(true);
+    const updated = journalData.rows
+      .filter((_, i) => i !== rowIdx)
+      .map((r, i) => ({ ...r, row_order: i + 1 }));
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+    const withTa = recalculateAllJournalTa(updated);
+    const totalDays = withTa.reduce((sum, r) => sum + (parseFloat(r.ta_b1) || 0), 0);
+    setJournalData({
+      ...journalData,
+      rows: withTa,
+      total_days: Math.round(totalDays * 10) / 10
+    });
+    setSelectedRowIndex(updated.length > 0 ? Math.min(rowIdx, updated.length - 1) : null);
+  };
+
+  // Open modal to pick place (Above / Below / End), date (+1 day option), and fields before inserting
+  const openAddRowModal = (preferredIdx = null, preferredPlacement: 'BELOW' | 'ABOVE' | 'END' | null = null) => {
+    if (!journalData) return;
+    const rows = journalData.rows || [];
+    const fallbackIdx = rows.length > 0 ? rows.length - 1 : 0;
+    const anchor = (preferredIdx !== null && preferredIdx >= 0 && preferredIdx < rows.length)
+      ? preferredIdx
+      : ((selectedRowIndex !== null && selectedRowIndex >= 0 && selectedRowIndex < rows.length) ? selectedRowIndex : fallbackIdx);
+    const placement = preferredPlacement || (rows.length > 0 ? 'BELOW' : 'END');
+    const anchorRow = rows[anchor] || null;
+
+    setAddAnchorIdx(anchor);
+    setAddPlacement(placement);
+    setAddDateOffsetDays(0);
+    setAddTrainNo('');
+    setAddFromStation(anchorRow?.to_station && anchorRow.to_station !== '---' ? '---' : 'GNT');
+    setAddToStation(anchorRow?.to_station === 'GNT' ? 'GNT' : '---');
+    setAddDepTime('');
+    setAddArrTime('');
+    setAddTaB1('');
+    setAddRemarks('');
+    setShowAddRowModal(true);
+  };
+
+  const handleConfirmAddRowModal = () => {
+    const rows = journalData?.rows || [];
+    const anchorRow = rows[addAnchorIdx] || null;
+    let targetIdx = rows.length;
+    if (addPlacement === 'ABOVE') {
+      targetIdx = Math.max(0, addAnchorIdx);
+    } else if (addPlacement === 'BELOW') {
+      targetIdx = Math.min(rows.length, addAnchorIdx + 1);
+    }
+
+    insertRowAt(targetIdx, {
+      _refRow: addPlacement === 'END' ? rows[rows.length - 1] : anchorRow,
+      dateOffsetDays: addDateOffsetDays,
+      train_no: addTrainNo.trim(),
+      from_station: addFromStation.trim() || '---',
+      to_station: addToStation.trim() || '---',
+      dep_time: addDepTime.trim() || '---',
+      arr_time: addArrTime.trim() || '---',
+      ta_b1: addTaB1.trim(),
+      remarks: addRemarks.trim()
+    });
+    setShowAddRowModal(false);
+    setStatusMsg(`Inserted row at Row #${targetIdx + 1}. Edit timings if needed and click "Save Changes" to store.`);
+    setTimeout(() => setStatusMsg(''), 5000);
   };
 
   // Sync real-time official arrival & departure timings directly from NTES (enquiry.indianrail.gov.in)
@@ -1366,12 +1507,14 @@ export default function TaDocument({
               {syncingNtes ? 'Syncing NTES...' : 'Sync Live Timings (Official NTES)'}
             </button>
             <button
-              onClick={handleAddRow}
+              type="button"
+              onClick={() => openAddRowModal()}
+              disabled={!journalData || loading}
               className="btn btn-secondary"
               style={{ fontSize: '0.84rem', padding: '8px 14px', background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', color: '#22c55e', fontWeight: 600 }}
-              title="Add an extra row to the statement"
+              title="Choose a row/position in the TA table and insert a row above, below, or at the end"
             >
-              + Add Row
+              + Add Row (Select Place)
             </button>
             <button
               onClick={handleResetToAuto}
@@ -1750,6 +1893,84 @@ export default function TaDocument({
             </div>
           </div>
         )}
+
+        {/* Selected Row Quick Insert Bar */}
+        {journalData && (
+          <div style={{
+            marginTop: '10px',
+            padding: '8px 12px',
+            borderRadius: '8px',
+            background: selectedRowIndex !== null && allRows[selectedRowIndex] ? 'rgba(251, 191, 36, 0.12)' : 'rgba(255, 255, 255, 0.03)',
+            border: `1px solid ${selectedRowIndex !== null && allRows[selectedRowIndex] ? 'rgba(251, 191, 36, 0.4)' : 'var(--border-subtle)'}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            flexWrap: 'wrap',
+            fontSize: '0.82rem'
+          }}>
+            <div style={{ color: 'var(--color-text-primary)' }}>
+              {selectedRowIndex !== null && allRows[selectedRowIndex] ? (
+                <>
+                  <strong style={{ color: '#fbbf24' }}>Selected Row #{selectedRowIndex + 1}:</strong>{' '}
+                  <span>{allRows[selectedRowIndex].date_str || '--'}</span>{' '}
+                  • <strong>Tr. {allRows[selectedRowIndex].train_no || '---'}</strong>{' '}
+                  ({allRows[selectedRowIndex].from_station || '---'} ➔ {allRows[selectedRowIndex].to_station || '---'}, {allRows[selectedRowIndex].dep_time || '---'}–{allRows[selectedRowIndex].arr_time || '---'})
+                </>
+              ) : (
+                <span style={{ color: 'var(--color-text-secondary)' }}>
+                  💡 Click any row in the sheet below to select where to insert a row, or click <strong>+ Add Row (Select Place)</strong>.
+                </span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+              <button
+                type="button"
+                disabled={selectedRowIndex === null || !allRows[selectedRowIndex]}
+                onClick={() => openAddRowModal(selectedRowIndex, 'ABOVE')}
+                className="btn btn-xs btn-secondary"
+                style={{ fontSize: '0.76rem', padding: '4px 10px', background: 'rgba(56, 189, 248, 0.14)', border: '1px solid rgba(56, 189, 248, 0.4)', color: '#7dd3fc', fontWeight: 600, opacity: (selectedRowIndex === null || !allRows[selectedRowIndex]) ? 0.45 : 1 }}
+                title="Insert a new row directly above the selected row"
+              >
+                ⬆ Insert Above
+              </button>
+              <button
+                type="button"
+                disabled={selectedRowIndex === null || !allRows[selectedRowIndex]}
+                onClick={() => openAddRowModal(selectedRowIndex, 'BELOW')}
+                className="btn btn-xs btn-secondary"
+                style={{ fontSize: '0.76rem', padding: '4px 10px', background: 'rgba(34, 197, 94, 0.16)', border: '1px solid rgba(34, 197, 94, 0.45)', color: '#4ade80', fontWeight: 700, opacity: (selectedRowIndex === null || !allRows[selectedRowIndex]) ? 0.45 : 1 }}
+                title="Insert a new row directly below the selected row"
+              >
+                ⬇ Insert Below
+              </button>
+              <button
+                type="button"
+                onClick={() => openAddRowModal()}
+                className="btn btn-xs btn-secondary"
+                style={{ fontSize: '0.76rem', padding: '4px 10px', background: 'rgba(212, 161, 92, 0.15)', border: '1px solid rgba(212, 161, 92, 0.4)', color: '#fbbf24', fontWeight: 600 }}
+                title="Select any row position from a dropdown list"
+              >
+                + Choose Place
+              </button>
+              {selectedRowIndex !== null && allRows[selectedRowIndex] && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (window.confirm(`Remove Row #${selectedRowIndex + 1} (${allRows[selectedRowIndex].date_str} • Tr. ${allRows[selectedRowIndex].train_no || 'blank'})?`)) {
+                      handleDeleteRow(selectedRowIndex);
+                    }
+                  }}
+                  className="btn btn-xs btn-secondary"
+                  style={{ fontSize: '0.76rem', padding: '4px 10px', background: 'rgba(239, 68, 68, 0.14)', border: '1px solid rgba(239, 68, 68, 0.4)', color: '#f87171', fontWeight: 600 }}
+                  title="Delete selected row"
+                >
+                  🗑 Delete Row
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Print Stylesheet for LEGAL PAPER SIZE (215.9 × 355.6 mm / 8.5 × 14 in) */}
@@ -1812,6 +2033,14 @@ export default function TaDocument({
         .ta-cell input:focus {
           background: rgba(212, 161, 92, 0.16) !important;
           outline: 1px solid #d4a15c !important;
+        }
+        .ta-row-selected td:not([rowspan]) {
+          background: rgba(251, 191, 36, 0.22) !important;
+        }
+        @media print {
+          .ta-row-selected td {
+            background: transparent !important;
+          }
         }
       `}</style>
 
@@ -1981,7 +2210,13 @@ export default function TaDocument({
                 </thead>
                 <tbody>
                   {page1Padded.map((row, idx) => (
-                    <tr key={idx} style={{ height: '21.5px' }}>
+                    <tr
+                      key={idx}
+                      className={!row.isEmptyPadding && selectedRowIndex === idx ? 'ta-row-selected' : ''}
+                      onClick={() => !row.isEmptyPadding && setSelectedRowIndex(idx)}
+                      onFocus={() => !row.isEmptyPadding && setSelectedRowIndex(idx)}
+                      style={{ height: '21.5px', cursor: !row.isEmptyPadding ? 'pointer' : 'default' }}
+                    >
                       {/* 1. Month and Date */}
                       <td className="ta-cell" style={{ border: '1px solid #000', padding: 0, fontWeight: (row.is_same_date_as_prev && !row.is_leave && row.train_no !== '---') ? 'normal' : 'bold' }}>
                         {!row.isEmptyPadding && (
@@ -2395,9 +2630,15 @@ export default function TaDocument({
                       );
                     }
 
-                    const actualIdx = PAGE1_ROW_LIMIT + p2Idx;
+                    const actualIdx = p1Limit + p2Idx;
                     return (
-                      <tr key={`p2-${p2Idx}`} style={{ height: '21.5px' }}>
+                      <tr
+                        key={`p2-${p2Idx}`}
+                        className={!row.isEmptyPadding && selectedRowIndex === actualIdx ? 'ta-row-selected' : ''}
+                        onClick={() => !row.isEmptyPadding && setSelectedRowIndex(actualIdx)}
+                        onFocus={() => !row.isEmptyPadding && setSelectedRowIndex(actualIdx)}
+                        style={{ height: '21.5px', cursor: !row.isEmptyPadding ? 'pointer' : 'default' }}
+                      >
                         <td className="ta-cell" style={{ border: '1px solid #000', padding: 0 }}>
                           {!row.isEmptyPadding && (
                             <input
@@ -2646,6 +2887,276 @@ export default function TaDocument({
           authToken={authToken}
           onSaveSignature={handleSignatureSaved}
         />
+      )}
+
+      {showAddRowModal && journalData && (
+        <div
+          className="no-print"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(6, 7, 10, 0.78)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 99999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px'
+          }}
+          onClick={() => setShowAddRowModal(false)}
+        >
+          <div
+            style={{
+              width: '100%',
+              maxWidth: '520px',
+              background: 'linear-gradient(160deg, #171923, #11131a)',
+              border: '1px solid rgba(212, 161, 92, 0.45)',
+              borderRadius: '14px',
+              padding: '20px',
+              color: '#f3f4f6',
+              boxShadow: '0 20px 60px rgba(0, 0, 0, 0.65)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '14px'
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#fbbf24' }}>
+                ➕ Add Row at Selected Place
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAddRowModal(false)}
+                style={{ background: 'transparent', border: 'none', color: '#9ca3af', fontSize: '1.15rem', cursor: 'pointer' }}
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Placement selector */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+              <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#d1d5db' }}>Insert Position</label>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+                {[
+                  { id: 'BELOW', label: '⬇ Below Row' },
+                  { id: 'ABOVE', label: '⬆ Above Row' },
+                  { id: 'END', label: '⤓ End of Table' }
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAddPlacement(opt.id as 'BELOW' | 'ABOVE' | 'END')}
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: '8px',
+                      fontSize: '0.8rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: addPlacement === opt.id ? '1.5px solid #22c55e' : '1px solid rgba(255,255,255,0.16)',
+                      background: addPlacement === opt.id ? 'rgba(34, 197, 94, 0.2)' : 'rgba(255,255,255,0.04)',
+                      color: addPlacement === opt.id ? '#4ade80' : '#d1d5db'
+                    }}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Target Row Dropdown */}
+            {addPlacement !== 'END' && allRows.length > 0 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#d1d5db' }}>
+                  Select Target Row ({allRows.length} rows)
+                </label>
+                <select
+                  value={addAnchorIdx}
+                  onChange={(e) => setAddAnchorIdx(parseInt(e.target.value, 10) || 0)}
+                  style={{
+                    width: '100%',
+                    padding: '8px 10px',
+                    borderRadius: '8px',
+                    background: '#0d0f15',
+                    border: '1px solid rgba(255,255,255,0.2)',
+                    color: '#fff',
+                    fontSize: '0.82rem'
+                  }}
+                >
+                  {allRows.map((r, i) => (
+                    <option key={i} value={i}>
+                      Row #{i + 1} — {r.date_str || '--'} | Tr. {r.train_no || '---'} ({r.from_station || '---'} ➔ {r.to_station || '---'}) [{r.dep_time || '---'} – {r.arr_time || '---'}]
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {/* Date selection */}
+            {(() => {
+              const refRow = addPlacement === 'END' ? (allRows[allRows.length - 1] || null) : (allRows[addAnchorIdx] || allRows[0] || null);
+              const sameDayInfo = shiftRowDate(refRow, 0);
+              const nextDayInfo = shiftRowDate(refRow, 1);
+              return (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <label style={{ fontSize: '0.78rem', fontWeight: 700, color: '#d1d5db' }}>Date for New Row</label>
+                    {refRow?.train_no && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAddTrainNo(refRow.train_no || '');
+                          setAddFromStation('---');
+                          setAddToStation(refRow.to_station || 'GNT');
+                          setAddDepTime('---');
+                        }}
+                        style={{
+                          fontSize: '0.72rem',
+                          padding: '2px 8px',
+                          borderRadius: '6px',
+                          background: 'rgba(56, 189, 248, 0.14)',
+                          border: '1px solid rgba(56, 189, 248, 0.35)',
+                          color: '#7dd3fc',
+                          cursor: 'pointer'
+                        }}
+                      >
+                        Copy Tr. {refRow.train_no} Return Arrival (--- ➔ {refRow.to_station || 'GNT'})
+                      </button>
+                    )}
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+                    <button
+                      type="button"
+                      onClick={() => setAddDateOffsetDays(0)}
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        border: addDateOffsetDays === 0 ? '1.5px solid #fbbf24' : '1px solid rgba(255,255,255,0.16)',
+                        background: addDateOffsetDays === 0 ? 'rgba(251, 191, 36, 0.18)' : 'rgba(255,255,255,0.04)',
+                        color: addDateOffsetDays === 0 ? '#fbbf24' : '#d1d5db'
+                      }}
+                    >
+                      Same Date ({sameDayInfo.date_str})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAddDateOffsetDays(1)}
+                      style={{
+                        padding: '7px 10px',
+                        borderRadius: '8px',
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                        border: addDateOffsetDays === 1 ? '1.5px solid #38bdf8' : '1px solid rgba(255,255,255,0.16)',
+                        background: addDateOffsetDays === 1 ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.04)',
+                        color: addDateOffsetDays === 1 ? '#7dd3fc' : '#d1d5db'
+                      }}
+                    >
+                      Next Day +1 ({nextDayInfo.date_str})
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Optional quick fields */}
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '8px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>Train No.</label>
+                <input
+                  type="text"
+                  value={addTrainNo}
+                  onChange={(e) => setAddTrainNo(e.target.value)}
+                  placeholder="e.g. 12603"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>From Station</label>
+                <input
+                  type="text"
+                  value={addFromStation}
+                  onChange={(e) => setAddFromStation(e.target.value)}
+                  placeholder="e.g. --- or MAS"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>To Station</label>
+                <input
+                  type="text"
+                  value={addToStation}
+                  onChange={(e) => setAddToStation(e.target.value)}
+                  placeholder="e.g. GNT"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>Dep. Time</label>
+                <input
+                  type="text"
+                  value={addDepTime}
+                  onChange={(e) => setAddDepTime(e.target.value)}
+                  placeholder="e.g. ---"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>Arr. Time</label>
+                <input
+                  type="text"
+                  value={addArrTime}
+                  onChange={(e) => setAddArrTime(e.target.value)}
+                  placeholder="e.g. 00:25"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>TA Days (B1)</label>
+                <input
+                  type="text"
+                  value={addTaB1}
+                  onChange={(e) => setAddTaB1(e.target.value)}
+                  placeholder="Auto / e.g. 0.3"
+                  style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+                />
+              </div>
+            </div>
+
+            <div>
+              <label style={{ display: 'block', fontSize: '0.72rem', color: '#9ca3af', marginBottom: '3px' }}>Remarks (optional)</label>
+              <input
+                type="text"
+                value={addRemarks}
+                onChange={(e) => setAddRemarks(e.target.value)}
+                placeholder="Leave blank or add note..."
+                style={{ width: '100%', padding: '6px 8px', borderRadius: '6px', background: '#0d0f15', border: '1px solid rgba(255,255,255,0.18)', color: '#fff', fontSize: '0.82rem' }}
+              />
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '4px' }}>
+              <button
+                type="button"
+                onClick={() => setShowAddRowModal(false)}
+                className="btn btn-secondary"
+                style={{ padding: '7px 14px', fontSize: '0.84rem' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmAddRowModal}
+                className="btn btn-primary"
+                style={{ padding: '7px 18px', fontSize: '0.84rem', fontWeight: 700, background: '#16a34a', border: '1px solid #22c55e', color: '#fff' }}
+              >
+                + Insert Row Here
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

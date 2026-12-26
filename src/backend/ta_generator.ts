@@ -3049,8 +3049,10 @@ async function generateStaffTaJournal(db, staffId, year, month, startDate, endDa
     );
     const hasStaleMorningRow = sRows.some(r => String(r.remarks || '').trim() === 'Completed Morning Link Duty') && !isExplicitMorningKeep;
     const hasDutyOvChange = Boolean(ovForDate && ['CHANGED_LINK', 'SHIFTED', 'EXTRA_CREW', 'SUBSTITUTE', 'UTILISED_ADVANCE'].includes(ovForDate.status));
-    const hasNoManualAdditions = sRows.every(r => !String(r.remarks || '').toLowerCase().includes('manual'));
-    if (hasStaleMorningRow || (hasDutyOvChange && hasNoManualAdditions && freshSet && savedSet && freshSet !== savedSet)) {
+    const hasManualExtraRows =
+      sRows.some(r => String(r.remarks || '').toLowerCase().includes('manual')) ||
+      (sRows.length > aRows.length && aRows.every(c => sRows.some(r => String(r.train_no || '').trim() === String(c.train_no || '').trim())));
+    if (hasStaleMorningRow || (hasDutyOvChange && !hasManualExtraRows && freshSet && savedSet && freshSet !== savedSet)) {
       staleLinkDates.add(dIso);
       return;
     }
