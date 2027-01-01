@@ -17815,8 +17815,8 @@ app.post('/api/documents/nda/:staffId', authenticateToken, requireAdminOrSelfSta
       }
 
       await run(
-        `INSERT INTO nda_entries (staff_id, month_year, date_str, train_no, sched_dep, sched_arr, act_dep, act_arr, from_station, to_station, night_hours, row_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO nda_entries (staff_id, month_year, date_str, train_no, sched_dep, sched_arr, act_dep, act_arr, from_station, to_station, night_hours, row_order, is_manual_row)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           staffId,
           month_year,
@@ -17829,7 +17829,8 @@ app.post('/api/documents/nda/:staffId', authenticateToken, requireAdminOrSelfSta
           item.from_station || '',
           item.to_station || '',
           nightHours,
-          i + 1
+          i + 1,
+          item.is_manual_row ? 1 : 0
         ]
       );
 
@@ -18050,8 +18051,8 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
     for (let i = 0; i < entries.length; i++) {
       const item = entries[i];
       await run(
-        `INSERT INTO diary_entries (staff_id, month_year, date_str, train_no, dep_time, arr_time, from_station, to_station, eft_from, eft_to, total_issued, no_of_cases, collected_rs, gst_cases, gst_amount, total_amount, remit_station, remit_mr_no, remit_date, remit_amount, row_order)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO diary_entries (staff_id, month_year, date_str, train_no, dep_time, arr_time, from_station, to_station, eft_from, eft_to, total_issued, no_of_cases, collected_rs, gst_cases, gst_amount, total_amount, remit_station, remit_mr_no, remit_date, remit_amount, row_order, is_manual_row)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         [
           staffId,
           month_year,
@@ -18073,7 +18074,8 @@ app.post('/api/documents/diary/:staffId', authenticateToken, requireAdminOrSelfS
           item.remit_mr_no || '',
           item.remit_date || '',
           item.remit_amount !== null && item.remit_amount !== undefined && item.remit_amount !== '' ? parseFloat(item.remit_amount) : null,
-          i + 1
+          i + 1,
+          item.is_manual_row ? 1 : 0
         ]
       );
 

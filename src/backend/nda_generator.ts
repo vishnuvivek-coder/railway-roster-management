@@ -472,7 +472,7 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
 
     rows.push({
       id: saved ? saved.id : null,
-      row_order: rowOrder,
+      row_order: (saved && saved.row_order) ? saved.row_order : rowOrder,
       link_number: m.link_number || null,
       date_str: dateStr,
       date_iso: dateIso,
@@ -488,29 +488,39 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
     });
   }
 
-  // Preserve custom "+ Add Row" entries only if they are genuinely manual extras not superseded by TA dates
+  // Preserve custom "+ Add Row" entries only if explicitly user-inserted (is_manual_row) or on dates not covered by TA
   const matchedSavedKeys = new Set(rows.map(r => `${normalizeNdaDateKey(r.date_str)}_${String(r.train_no || '').trim()}`));
   for (const s of savedEntries) {
     if (!s) continue;
     const key = `${normalizeNdaDateKey(s.date_str)}_${String(s.train_no || '').trim()}`;
+    const isExplicitManual = Boolean(s.is_manual_row);
     if (matchedSavedKeys.has(key)) continue;
-    // Skip stale pre-saved rows for dates already covered in TA with a different/daytime duty
-    if (s.date_str && taLeaveOrChangedDateSet.has(normalizeNdaDateKey(s.date_str))) continue;
+    // Skip stale pre-saved non-manual rows for dates already covered in TA with a different/daytime duty
+    if (!isExplicitManual && s.date_str && taLeaveOrChangedDateSet.has(normalizeNdaDateKey(s.date_str))) continue;
     const hasCustomContent = Boolean(
       (s.night_hours !== null && s.night_hours !== undefined && s.night_hours !== '') ||
       (s.act_dep && s.act_dep !== '---') ||
       (s.act_arr && s.act_arr !== '---') ||
       (s.train_no && String(s.train_no).trim() !== '')
     );
-    if (!hasCustomContent) continue;
+    if (!hasCustomContent && !isExplicitManual) continue;
+    let manualDateIso = null;
+    const mDateParts = String(s.date_str || '').trim().match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?$/);
+    if (mDateParts) {
+      const dd = mDateParts[1].padStart(2, '0');
+      const mm = mDateParts[2].padStart(2, '0');
+      const yyRaw = mDateParts[3];
+      const yyyy = yyRaw ? (yyRaw.length === 2 ? `20${yyRaw}` : yyRaw) : String(year);
+      manualDateIso = `${yyyy}-${mm}-${dd}`;
+    }
     rowOrder++;
     rows.push({
       id: s.id || null,
-      row_order: rowOrder,
+      row_order: s.row_order || rowOrder,
       link_number: null,
       date_str: s.date_str || '',
-      date_iso: null,
-      is_same_date_as_prev: rows.length > 0 && rows[rows.length - 1].date_str === s.date_str,
+      date_iso: manualDateIso,
+      is_same_date_as_prev: false,
       train_no: s.train_no || '',
       sched_dep: s.sched_dep || '',
       sched_arr: s.sched_arr || '',
@@ -518,9 +528,22 @@ async function generateStaffNdaJournal(db, staffId, year, month, startDate = nul
       act_arr: s.act_arr || '',
       from_station: s.from_station || '',
       to_station: s.to_station || '',
-      night_hours: s.night_hours !== null && s.night_hours !== undefined ? parseFloat(s.night_hours) : null
+      night_hours: s.night_hours !== null && s.night_hours !== undefined ? parseFloat(s.night_hours) : null,
+      is_manual_row: isExplicitManual
     });
   }
+
+  // Sort chronologically by date_iso while preserving user-chosen row_order within same date
+  rows.sort((a, b) => {
+    const da = a.date_iso || '';
+    const dbDate = b.date_iso || '';
+    if (da && dbDate && da !== dbDate) return da.localeCompare(dbDate);
+    return (a.row_order || 0) - (b.row_order || 0);
+  });
+  rows.forEach((r, idx) => {
+    r.row_order = idx + 1;
+    r.is_same_date_as_prev = idx > 0 && rows[idx - 1].date_str === r.date_str;
+  });
 
   const totalHours = rows.reduce((sum, r) => sum + (parseFloat(r.night_hours) || 0), 0);
 

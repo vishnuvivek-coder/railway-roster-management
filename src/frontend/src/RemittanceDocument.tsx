@@ -3,6 +3,12 @@ import SearchableStaffSelect from './SearchableStaffSelect';
 import DigitalSignatureModal from './DigitalSignatureModal';
 import { getDefaultDigitalSignature } from './signatureUtils';
 import { printElement, downloadPdfFromElement } from './printUtils';
+import {
+  DocumentRowQuickBar,
+  DocumentRowPlacementModal,
+  PlacementTableDef,
+  InsertRowConfirmPayload
+} from './DocumentRowPlacementModal';
 
 const API_BASE = '/api';
 
@@ -168,6 +174,16 @@ export default function RemittanceDocument({
   const autoSaveTimerRef = useRef<any>(null);
   const isSavingRef = useRef(false);
   const fetchSeqRef = useRef(0);
+
+  // Row selection & Add Row modal state
+  type MrTableKey = 'cash' | 'foils_used' | 'foils_cancelled' | 'other';
+  const [selectedMrRow, setSelectedMrRow] = useState<{ table: MrTableKey; index: number } | null>(null);
+  const [showAddRowModal, setShowAddRowModal] = useState(false);
+  const [addRowModalConfig, setAddRowModalConfig] = useState<{
+    tableKey: MrTableKey;
+    anchorIdx: number;
+    placement: 'BELOW' | 'ABOVE' | 'END';
+  }>({ tableKey: 'cash', anchorIdx: 0, placement: 'BELOW' });
   const docAbortRef = useRef<AbortController | null>(null);
   const loadedDocKeyRef = useRef<string>('');
   const setSelectedStaffIdRef = useRef(setSelectedStaffId);
@@ -649,19 +665,20 @@ export default function RemittanceDocument({
     }
   };
 
-  // Row update handlers
-  const updateCashRow = (idx: number, field: keyof CashRemittanceRow, val: string) => {
-    const nextRows = [...cashRows];
-    nextRows[idx] = { ...nextRows[idx], [field]: val };
-    const activeMrs = nextRows.filter(r =>
+  // Shared totals recomputation helpers for MR Statement tables
+  const applyCashRowsUpdate = (nextRows: CashRemittanceRow[], renumber = false) => {
+    const normalized = renumber
+      ? nextRows.map((r, i) => ({ ...r, slNo: String(i + 1) }))
+      : nextRows;
+    const activeMrs = normalized.filter(r =>
       String(r.mrNumber || '').trim() !== '' ||
       String(r.totalAmount || '').trim() !== ''
     );
-    const cashSum = nextRows.reduce((acc, r) => {
+    const cashSum = normalized.reduce((acc, r) => {
       const n = parseFloat(r.totalAmount);
       return acc + (isNaN(n) ? 0 : n);
     }, 0);
-    setCashRows(nextRows);
+    setCashRows(normalized);
     setEnclosures(enc => ({ ...enc, noOfMrs: activeMrs.length > 0 ? String(activeMrs.length) : '' }));
     setAmounts(amt => {
       const other = parseFloat(amt.otherCash || '0') || 0;
@@ -673,6 +690,20 @@ export default function RemittanceDocument({
       };
     });
     setHasUnsavedChanges(true);
+  };
+
+  const applyEftFoilsUpdate = (nextFoils: FoilRow[]) => {
+    const totalFoils = nextFoils.reduce((sum, r) => sum + (parseInt(r.total, 10) || 0), 0);
+    setEftFoilsRows(nextFoils);
+    setEnclosures(enc => ({ ...enc, comT12: totalFoils > 0 ? String(totalFoils) : '' }));
+    setHasUnsavedChanges(true);
+  };
+
+  // Row update handlers
+  const updateCashRow = (idx: number, field: keyof CashRemittanceRow, val: string) => {
+    const nextRows = [...cashRows];
+    nextRows[idx] = { ...nextRows[idx], [field]: val };
+    applyCashRowsUpdate(nextRows, false);
   };
 
   const updateEftFoilRow = (idx: number, field: keyof FoilRow, val: string) => {
@@ -695,15 +726,15 @@ export default function RemittanceDocument({
       }
     }
     nextFoils[idx] = updated;
-    const totalFoils = nextFoils.reduce((sum, r) => sum + (parseInt(r.total, 10) || 0), 0);
-    setEftFoilsRows(nextFoils);
-    setEnclosures(enc => ({ ...enc, comT12: totalFoils > 0 ? String(totalFoils) : '' }));
-    setHasUnsavedChanges(true);
+    applyEftFoilsUpdate(nextFoils);
   };
 
   const updateCancelledFoilRow = (idx: number, field: keyof FoilRow, val: string) => {
     setCancelledFoilsRows(prev => {
       const copy = [...prev];
+      while (copy.length <= idx) {
+        copy.push({ from: '', to: '', total: '' });
+      }
       copy[idx] = { ...copy[idx], [field]: val };
       return copy;
     });
@@ -718,6 +749,185 @@ export default function RemittanceDocument({
     });
     setHasUnsavedChanges(true);
   };
+
+  const getTableRows = (key: MrTableKey) => {
+    if (key === 'cash') return cashRows;
+    if (key === 'foils_used') return eftFoilsRows;
+    if (key === 'foils_cancelled') return cancelledFoilsRows;
+    return otherZoneRows;
+  };
+
+  const openAddRowModal = (
+    placement: 'BELOW' | 'ABOVE' | 'END',
+    explicitTableKey?: MrTableKey,
+    explicitIdx?: number
+  ) => {
+    const tblKey: MrTableKey = explicitTableKey || selectedMrRow?.table || 'cash';
+    const rows = getTableRows(tblKey);
+    const fallbackIdx = Math.max(0, rows.length - 1);
+    const idx = typeof explicitIdx === 'number'
+      ? Math.max(0, Math.min(fallbackIdx, explicitIdx))
+      : selectedMrRow && selectedMrRow.table === tblKey
+        ? Math.max(0, Math.min(fallbackIdx, selectedMrRow.index))
+        : fallbackIdx;
+    setAddRowModalConfig({ tableKey: tblKey, anchorIdx: idx, placement });
+    setShowAddRowModal(true);
+  };
+
+  const handleConfirmAddRowModal = (payload: InsertRowConfirmPayload) => {
+    const tblKey = payload.tableKey as MrTableKey;
+    const rows = getTableRows(tblKey);
+    const insertIdx = payload.placement === 'ABOVE'
+      ? Math.max(0, Math.min(rows.length, payload.anchorIdx))
+      : payload.placement === 'BELOW'
+        ? Math.max(0, Math.min(rows.length, payload.anchorIdx + 1))
+        : rows.length;
+
+    const v = payload.values || {};
+    if (tblKey === 'cash') {
+      const newRow: CashRemittanceRow = {
+        slNo: String(insertIdx + 1),
+        mrNumber: String(v.mrNumber || '').trim(),
+        date: String(v.date || '').trim(),
+        rmtdStn: String(v.rmtdStn || '').trim().toUpperCase(),
+        totalAmount: String(v.totalAmount || '').trim()
+      };
+      const next = [...cashRows];
+      next.splice(insertIdx, 0, newRow);
+      applyCashRowsUpdate(next, true);
+    } else if (tblKey === 'foils_used') {
+      const fromStr = String(v.from || '').trim();
+      const toStr = String(v.to || '').trim();
+      let totalStr = String(v.total || '').trim();
+      if (!totalStr && fromStr && toStr) {
+        const f = parseInt(fromStr, 10);
+        let t = parseInt(toStr, 10);
+        if (toStr.length < fromStr.length && /^\d+$/.test(fromStr) && /^\d+$/.test(toStr)) {
+          const expanded = parseInt(fromStr.slice(0, fromStr.length - toStr.length) + toStr, 10);
+          if (!isNaN(expanded) && expanded >= f) t = expanded;
+        }
+        if (!isNaN(f) && !isNaN(t) && t >= f) totalStr = String(t - f + 1);
+      }
+      const next = [...eftFoilsRows];
+      while (next.length < insertIdx) next.push({ from: '', to: '', total: '' });
+      next.splice(insertIdx, 0, { from: fromStr, to: toStr, total: totalStr });
+      applyEftFoilsUpdate(next);
+    } else if (tblKey === 'foils_cancelled') {
+      const next = [...cancelledFoilsRows];
+      while (next.length < insertIdx) next.push({ from: '', to: '', total: '' });
+      next.splice(insertIdx, 0, {
+        from: String(v.from || '').trim(),
+        to: String(v.to || '').trim(),
+        total: String(v.total || '').trim()
+      });
+      setCancelledFoilsRows(next);
+      setHasUnsavedChanges(true);
+    } else {
+      const next = [...otherZoneRows];
+      next.splice(insertIdx, 0, {
+        date: String(v.date || '').trim(),
+        trNo: String(v.trNo || '').trim(),
+        from: String(v.from || '').trim().toUpperCase(),
+        to: String(v.to || '').trim().toUpperCase(),
+        noOfEfts: String(v.noOfEfts || '').trim(),
+        amount: String(v.amount || '').trim(),
+        mrNoRStn: String(v.mrNoRStn || '').trim()
+      });
+      setOtherZoneRows(next);
+      setHasUnsavedChanges(true);
+    }
+
+    setSelectedMrRow({ table: tblKey, index: insertIdx });
+    setShowAddRowModal(false);
+    setStatusMsg(`✓ Inserted row at #${insertIdx + 1} (${payload.placement}). Save or wait for auto-save.`);
+    setTimeout(() => setStatusMsg(''), 3500);
+  };
+
+  const handleDeleteSelectedRow = () => {
+    if (!selectedMrRow) return;
+    const { table, index } = selectedMrRow;
+    if (table === 'cash') {
+      if (cashRows.length <= 1) return;
+      const next = cashRows.filter((_, i) => i !== index);
+      applyCashRowsUpdate(next, true);
+      setSelectedMrRow({ table, index: Math.min(index, next.length - 1) });
+    } else if (table === 'foils_used') {
+      if (eftFoilsRows.length <= 1) return;
+      const next = eftFoilsRows.filter((_, i) => i !== index);
+      applyEftFoilsUpdate(next);
+      setSelectedMrRow({ table, index: Math.min(index, next.length - 1) });
+    } else if (table === 'foils_cancelled') {
+      if (cancelledFoilsRows.length <= 1) return;
+      const next = cancelledFoilsRows.filter((_, i) => i !== index);
+      setCancelledFoilsRows(next);
+      setHasUnsavedChanges(true);
+      setSelectedMrRow({ table, index: Math.min(index, next.length - 1) });
+    } else {
+      if (otherZoneRows.length <= 1) return;
+      const next = otherZoneRows.filter((_, i) => i !== index);
+      setOtherZoneRows(next);
+      setHasUnsavedChanges(true);
+      setSelectedMrRow({ table, index: Math.min(index, next.length - 1) });
+    }
+    setStatusMsg('✓ Deleted selected row.');
+    setTimeout(() => setStatusMsg(''), 3000);
+  };
+
+  const mrPlacementTables: PlacementTableDef[] = useMemo(() => [
+    {
+      key: 'cash',
+      label: 'Cash Remittance Particulars',
+      rows: cashRows,
+      getRowSummary: (r: CashRemittanceRow, idx: number) =>
+        `#${r?.slNo || idx + 1}: MR ${r?.mrNumber || '—'} | ${r?.date || 'No date'} | ${r?.rmtdStn || '—'} | ₹${r?.totalAmount || '0'}`,
+      fields: [
+        { key: 'mrNumber', label: 'Money Receipt No.', placeholder: 'e.g. 97774040' },
+        { key: 'date', label: 'Date', placeholder: 'e.g. 15/11/26' },
+        { key: 'rmtdStn', label: 'Rmtd. Stn', placeholder: 'e.g. GNT', uppercase: true },
+        { key: 'totalAmount', label: 'Total Amount', placeholder: 'e.g. 750' }
+      ]
+    },
+    {
+      key: 'foils_used',
+      label: 'EFT Foils Used',
+      rows: eftFoilsRows,
+      getRowSummary: (r: FoilRow, idx: number) =>
+        `Row ${idx + 1}: ${r?.from || '—'} to ${r?.to || '—'} (Total: ${r?.total || '0'})`,
+      fields: [
+        { key: 'from', label: 'From', placeholder: 'e.g. 978058' },
+        { key: 'to', label: 'To', placeholder: 'e.g. 978100' },
+        { key: 'total', label: 'Total (auto if blank)', placeholder: 'e.g. 43' }
+      ]
+    },
+    {
+      key: 'foils_cancelled',
+      label: 'Cancelled Foils',
+      rows: cancelledFoilsRows,
+      getRowSummary: (r: FoilRow, idx: number) =>
+        `Row ${idx + 1}: ${r?.from || '—'} to ${r?.to || '—'} (Total: ${r?.total || '0'})`,
+      fields: [
+        { key: 'from', label: 'From', placeholder: 'e.g. 978060' },
+        { key: 'to', label: 'To', placeholder: 'e.g. 978060' },
+        { key: 'total', label: 'Total', placeholder: 'e.g. 1' }
+      ]
+    },
+    {
+      key: 'other',
+      label: 'Other Zone Remittance',
+      rows: otherZoneRows,
+      getRowSummary: (r: OtherZoneRow, idx: number) =>
+        `Row ${idx + 1}: ${r?.date || 'No date'} | Tr. ${r?.trNo || '—'} | ${r?.from || '—'} → ${r?.to || '—'} | ₹${r?.amount || '0'}`,
+      fields: [
+        { key: 'date', label: 'Date', placeholder: 'e.g. 15/11/26' },
+        { key: 'trNo', label: 'Tr. No', placeholder: 'e.g. 12604' },
+        { key: 'from', label: 'From', placeholder: 'e.g. GNT', uppercase: true },
+        { key: 'to', label: 'To', placeholder: 'e.g. MAS', uppercase: true },
+        { key: 'noOfEfts', label: 'No. of EFTs', placeholder: 'e.g. 1' },
+        { key: 'amount', label: 'Amount', placeholder: 'e.g. 465' },
+        { key: 'mrNoRStn', label: 'MR No. / R.Stn', placeholder: 'e.g. 00966404/MAS' }
+      ]
+    }
+  ], [cashRows, eftFoilsRows, cancelledFoilsRows, otherZoneRows]);
 
   const effectiveSignature = employeeMeta.signatureData || (
     selectedStaffObj?.signature_data || getDefaultDigitalSignature(
@@ -905,6 +1115,23 @@ export default function RemittanceDocument({
 
           <button
             type="button"
+            onClick={() => openAddRowModal(selectedMrRow ? 'BELOW' : 'END')}
+            className="btn btn-secondary"
+            style={{
+              padding: '7px 14px',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              background: 'rgba(16, 185, 129, 0.14)',
+              border: '1px solid rgba(16, 185, 129, 0.4)',
+              color: '#34d399'
+            }}
+            title="Insert a new row at any chosen table & position in MR Statement"
+          >
+            + Add Row (Select Place)
+          </button>
+
+          <button
+            type="button"
             onClick={() => handleSave(true)}
             disabled={saving}
             className="btn btn-primary"
@@ -968,6 +1195,21 @@ export default function RemittanceDocument({
           </button>
         </div>
       </div>
+
+      {/* Quick Row-Placement Strip across Cash / Foils / Other Zone tables */}
+      <DocumentRowQuickBar
+        hasSelection={selectedMrRow !== null}
+        selectionSummary={selectedMrRow ? (() => {
+          const tbl = mrPlacementTables.find(t => t.key === selectedMrRow.table);
+          const row = tbl?.rows?.[selectedMrRow.index];
+          return `${tbl?.label || selectedMrRow.table} — ${tbl ? tbl.getRowSummary(row, selectedMrRow.index) : `Row #${selectedMrRow.index + 1}`}`;
+        })() : undefined}
+        emptyHint="Click any row in Cash Remittance, EFT/Cancelled Foils, or Other Zone tables to select it, then insert Above / Below or Delete"
+        onInsertAbove={() => openAddRowModal('ABOVE')}
+        onInsertBelow={() => openAddRowModal('BELOW')}
+        onOpenModal={() => openAddRowModal(selectedMrRow ? 'BELOW' : 'END')}
+        onDeleteSelected={handleDeleteSelectedRow}
+      />
 
       {/* ========================================================================= */}
       {/* EXACT EXCEL SPREADSHEET REPLICA (White Background, Solid Black Gridlines) */}
@@ -1111,8 +1353,16 @@ export default function RemittanceDocument({
                 </tr>
               </thead>
               <tbody>
-                {cashRows.map((row, idx) => (
-                  <tr key={idx} style={{ height: '21px' }}>
+                {cashRows.map((row, idx) => {
+                  const isSelected = selectedMrRow?.table === 'cash' && selectedMrRow.index === idx;
+                  return (
+                  <tr
+                    key={idx}
+                    className={isSelected ? 'mr-row-selected' : undefined}
+                    onClick={() => setSelectedMrRow({ table: 'cash', index: idx })}
+                    onFocusCapture={() => setSelectedMrRow({ table: 'cash', index: idx })}
+                    style={{ height: '21px', cursor: 'pointer' }}
+                  >
                     {/* SL. No. */}
                     <td style={{ border: borderBlack, padding: 0, textAlign: 'center', fontWeight: 600 }}>
                       <input
@@ -1149,7 +1399,7 @@ export default function RemittanceDocument({
                         style={cellInputStyle}
                       />
                     </td>
-                    {/* TOTAL AMOUNT */}
+                      {/* TOTAL AMOUNT */}
                     <td style={{ border: borderBlack, padding: 0 }}>
                       <input
                         type="text"
@@ -1159,7 +1409,8 @@ export default function RemittanceDocument({
                       />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
 
                 {/* TOTAL: Row */}
                 <tr style={{ height: '24px', fontWeight: 700 }}>
@@ -1214,10 +1465,17 @@ export default function RemittanceDocument({
                 {Array.from({ length: Math.max(6, eftFoilsRows.length, cancelledFoilsRows.length) }).map((_, idx) => {
                   const used = eftFoilsRows[idx] || { from: '', to: '', total: '' };
                   const canc = cancelledFoilsRows[idx] || { from: '', to: '', total: '' };
+                  const usedSel = selectedMrRow?.table === 'foils_used' && selectedMrRow.index === idx;
+                  const cancSel = selectedMrRow?.table === 'foils_cancelled' && selectedMrRow.index === idx;
                   return (
                     <tr key={idx} style={{ height: '21px' }}>
                       {/* EFT FOILS USED: FROM */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={usedSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={used.from}
@@ -1226,7 +1484,12 @@ export default function RemittanceDocument({
                         />
                       </td>
                       {/* EFT FOILS USED: TO */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={usedSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={used.to}
@@ -1235,7 +1498,12 @@ export default function RemittanceDocument({
                         />
                       </td>
                       {/* EFT FOILS USED: TOTAL */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={usedSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_used', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={used.total}
@@ -1245,7 +1513,12 @@ export default function RemittanceDocument({
                       </td>
 
                       {/* CANCELLED FOILES: FROM */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={cancSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={canc.from}
@@ -1254,7 +1527,12 @@ export default function RemittanceDocument({
                         />
                       </td>
                       {/* CANCELLED FOILES: TO */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={cancSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={canc.to}
@@ -1263,7 +1541,12 @@ export default function RemittanceDocument({
                         />
                       </td>
                       {/* CANCELLED FOILES: TOTAL */}
-                      <td style={{ border: borderBlack, padding: 0 }}>
+                      <td
+                        className={cancSel ? 'mr-cell-selected' : undefined}
+                        onClick={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        onFocusCapture={() => setSelectedMrRow({ table: 'foils_cancelled', index: idx })}
+                        style={{ border: borderBlack, padding: 0, cursor: 'pointer' }}
+                      >
                         <input
                           type="text"
                           value={canc.total}
@@ -1340,8 +1623,16 @@ export default function RemittanceDocument({
                 </tr>
               </thead>
               <tbody>
-                {otherZoneRows.map((row, idx) => (
-                  <tr key={idx} style={{ height: '21px' }}>
+                {otherZoneRows.map((row, idx) => {
+                  const isSelected = selectedMrRow?.table === 'other' && selectedMrRow.index === idx;
+                  return (
+                  <tr
+                    key={idx}
+                    className={isSelected ? 'mr-row-selected' : undefined}
+                    onClick={() => setSelectedMrRow({ table: 'other', index: idx })}
+                    onFocusCapture={() => setSelectedMrRow({ table: 'other', index: idx })}
+                    style={{ height: '21px', cursor: 'pointer' }}
+                  >
                     <td style={{ border: borderBlack, padding: 0 }}>
                       <input
                         type="text"
@@ -1399,7 +1690,8 @@ export default function RemittanceDocument({
                       />
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
 
                 {/* Total Row */}
                 <tr style={{ height: '22px', fontWeight: 700 }}>
@@ -1700,13 +1992,35 @@ export default function RemittanceDocument({
         />
       )}
 
+      <DocumentRowPlacementModal
+        isOpen={showAddRowModal}
+        onClose={() => setShowAddRowModal(false)}
+        title="Add Row at Selected Place (MR Statement)"
+        tables={mrPlacementTables}
+        initialTableKey={addRowModalConfig.tableKey}
+        initialAnchorIdx={addRowModalConfig.anchorIdx}
+        initialPlacement={addRowModalConfig.placement}
+        showDateOffsetToggle={false}
+        year={year}
+        month={month}
+        onConfirmInsert={handleConfirmAddRowModal}
+      />
+
       {/* Print Stylesheet for 1-Page Legal Landscape */}
       <style>{`
+        .mr-row-selected td,
+        .mr-cell-selected {
+          background: rgba(251, 191, 36, 0.22) !important;
+        }
         @page {
           size: legal landscape;
           margin: 6mm 8mm;
         }
         @media print {
+          .mr-row-selected td,
+          .mr-cell-selected {
+            background: transparent !important;
+          }
           body {
             background: #ffffff !important;
             color: #000000 !important;

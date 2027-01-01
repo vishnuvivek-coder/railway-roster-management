@@ -395,6 +395,8 @@ async function initDbInternal() {
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN from_date DATE DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN to_date DATE DEFAULT NULL"); } catch (_) {}
       try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN total_days INT DEFAULT 2"); } catch (_) {}
+      try { await mysqlPool.query("ALTER TABLE nda_entries ADD COLUMN is_manual_row TINYINT DEFAULT 0"); } catch (_) {}
+      try { await mysqlPool.query("ALTER TABLE diary_entries ADD COLUMN is_manual_row TINYINT DEFAULT 0"); } catch (_) {}
       try { await mysqlPool.query("UPDATE non_daily_trains SET total_days = 3 WHERE train_number IN ('22882', '17221', '17069', '17261')"); } catch (_) {}
       const seniorityNewMySqlCols = [
         ['hrms_id', 'VARCHAR(50) DEFAULT NULL'],
@@ -777,9 +779,11 @@ async function initDbInternal() {
       to_station TEXT,
       night_hours REAL,
       row_order INTEGER DEFAULT 0,
+      is_manual_row INTEGER DEFAULT 0,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  try { await run("ALTER TABLE nda_entries ADD COLUMN is_manual_row INTEGER DEFAULT 0"); } catch (_) {}
 
   await run(`
     CREATE TABLE IF NOT EXISTS diary_entries (
@@ -805,9 +809,11 @@ async function initDbInternal() {
       remit_date TEXT,
       remit_amount REAL,
       row_order INTEGER DEFAULT 0,
+      is_manual_row INTEGER DEFAULT 0,
       updated_at TEXT DEFAULT CURRENT_TIMESTAMP
     )
   `);
+  try { await run("ALTER TABLE diary_entries ADD COLUMN is_manual_row INTEGER DEFAULT 0"); } catch (_) {}
 
   await run(`
     CREATE TABLE IF NOT EXISTS actual_train_runs (

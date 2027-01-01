@@ -2,6 +2,12 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import SearchableStaffSelect from './SearchableStaffSelect';
 import { printElement, downloadPdfFromElement } from './printUtils';
 import TrainPickerModal from './TrainPickerModal';
+import {
+  DocumentRowQuickBar,
+  DocumentRowPlacementModal,
+  shiftDocumentRowDate,
+  InsertRowConfirmPayload
+} from './DocumentRowPlacementModal';
 
 const API_BASE = '/api';
 
@@ -132,6 +138,12 @@ export default function DiaryDocument({
   const setYear = propSetYear || setInternalYear;
   const month = propMonth !== undefined ? propMonth : internalMonth;
   const setMonth = propSetMonth || setInternalMonth;
+
+  // Selected row & Add Row at Selected Place state
+  const [selectedRowIndex, setSelectedRowIndex] = useState<number | null>(null);
+  const [showAddRowModal, setShowAddRowModal] = useState(false);
+  const [addAnchorIdx, setAddAnchorIdx] = useState<number>(0);
+  const [addPlacement, setAddPlacement] = useState<'BELOW' | 'ABOVE' | 'END'>('BELOW');
 
   // Searchable Train Picker Modal state
   const [trainPickerModal, setTrainPickerModal] = useState<{
@@ -639,46 +651,142 @@ export default function DiaryDocument({
     setEditableMeta(prev => ({ ...prev, [field]: val }));
   };
 
-  // Add an extra custom row
-  const handleAddRow = () => {
+  // Insert a row at chosen position (Above / Below / End) and recompute row_order / ditto flags / totals
+  const insertRowAt = (insertIdx: number, rowValues: Record<string, any> = {}) => {
     if (!diaryData) return;
     setHasUnsavedChanges(true);
-    const existing = diaryData.rows || [];
-    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
-    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
-    const lastDateIso = lastRow?.date_iso || `${year}-${String(month).padStart(2, '0')}-01`;
+    const existing = [...(diaryData.rows || [])];
+    const safeIdx = Math.max(0, Math.min(existing.length, insertIdx));
+    const refRow =
+      rowValues._refRow ||
+      (safeIdx > 0 ? existing[safeIdx - 1] : existing[0]) ||
+      null;
+    const dateInfo = shiftDocumentRowDate(refRow, rowValues.dateOffsetDays || 0, year, month);
+
+    const parsedRemitAmt = rowValues.remit_amount !== undefined && rowValues.remit_amount !== ''
+      ? parseFloat(rowValues.remit_amount)
+      : null;
 
     const newRow = {
       id: null,
-      row_order: existing.length + 1,
-      page_number: existing.length < 24 ? 1 : 2,
-      date_str: lastDate,
-      date_iso: lastDateIso,
-      is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
-      train_no: '',
-      from_station: 'GNT',
-      to_station: '---',
-      dep_time: '',
-      arr_time: '',
-      eft_from: null,
-      eft_to: null,
+      row_order: safeIdx + 1,
+      page_number: safeIdx < PAGE1_ROW_COUNT ? 1 : 2,
+      date_str: dateInfo.date_str,
+      date_iso: dateInfo.date_iso,
+      is_same_date_as_prev: false,
+      train_no: rowValues.train_no !== undefined ? rowValues.train_no : '',
+      from_station: rowValues.from_station !== undefined ? rowValues.from_station : '---',
+      to_station: rowValues.to_station !== undefined ? rowValues.to_station : '---',
+      dep_time: rowValues.dep_time !== undefined ? rowValues.dep_time : '---',
+      arr_time: rowValues.arr_time !== undefined ? rowValues.arr_time : '---',
+      eft_from: rowValues.eft_from ? rowValues.eft_from : null,
+      eft_to: rowValues.eft_to ? rowValues.eft_to : null,
       total_issued: null,
       cases_count: null,
       collected_amount: null,
       gst_cases: null,
       gst_amount: null,
       total_amount: null,
-      remit_station: '',
-      remit_mr_no: '',
-      remit_date: '',
-      remit_amount: null
+      remit_station: rowValues.remit_station || '',
+      remit_mr_no: rowValues.remit_mr_no || '',
+      remit_date: parsedRemitAmt ? dateInfo.date_str : '',
+      remit_amount: parsedRemitAmt !== null && !isNaN(parsedRemitAmt) ? parsedRemitAmt : null,
+      is_manual_row: true
     };
 
-    const updated = [...existing, newRow];
+    const updated = [
+      ...existing.slice(0, safeIdx),
+      newRow,
+      ...existing.slice(safeIdx)
+    ].map((r, i) => ({
+      ...r,
+      row_order: i + 1,
+      page_number: i < PAGE1_ROW_COUNT ? 1 : 2
+    }));
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+
+    const updatedGrandTotals = {
+      total_issued: updated.reduce((s, r) => s + (r.total_issued || 0), 0),
+      total_cases: updated.reduce((s, r) => s + (r.cases_count || 0), 0),
+      total_collected: updated.reduce((s, r) => s + (r.collected_amount || 0), 0),
+      total_gst_cases: updated.reduce((s, r) => s + (r.gst_cases || 0), 0),
+      total_gst_amount: updated.reduce((s, r) => s + (r.gst_amount || 0), 0),
+      grand_total_amount: updated.reduce((s, r) => s + (r.total_amount || 0), 0),
+      total_remit_amount: updated.reduce((s, r) => s + (r.remit_amount || 0), 0)
+    };
+
     setDiaryData({
       ...diaryData,
-      rows: updated
+      rows: updated,
+      grand_totals: updatedGrandTotals
     });
+    setSelectedRowIndex(safeIdx);
+  };
+
+  const handleDeleteRow = (rowIdx: number) => {
+    if (!diaryData || !diaryData.rows || rowIdx < 0 || rowIdx >= diaryData.rows.length) return;
+    setHasUnsavedChanges(true);
+    const updated = diaryData.rows
+      .filter((_, i) => i !== rowIdx)
+      .map((r, i) => ({ ...r, row_order: i + 1, page_number: i < PAGE1_ROW_COUNT ? 1 : 2 }));
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+    const updatedGrandTotals = {
+      total_issued: updated.reduce((s, r) => s + (r.total_issued || 0), 0),
+      total_cases: updated.reduce((s, r) => s + (r.cases_count || 0), 0),
+      total_collected: updated.reduce((s, r) => s + (r.collected_amount || 0), 0),
+      total_gst_cases: updated.reduce((s, r) => s + (r.gst_cases || 0), 0),
+      total_gst_amount: updated.reduce((s, r) => s + (r.gst_amount || 0), 0),
+      grand_total_amount: updated.reduce((s, r) => s + (r.total_amount || 0), 0),
+      total_remit_amount: updated.reduce((s, r) => s + (r.remit_amount || 0), 0)
+    };
+    setDiaryData({
+      ...diaryData,
+      rows: updated,
+      grand_totals: updatedGrandTotals
+    });
+    setSelectedRowIndex(updated.length > 0 ? Math.min(rowIdx, updated.length - 1) : null);
+  };
+
+  const openAddRowModal = (preferredIdx: number | null = null, preferredPlacement: 'BELOW' | 'ABOVE' | 'END' | null = null) => {
+    if (!diaryData) return;
+    const rows = diaryData.rows || [];
+    const fallbackIdx = rows.length > 0 ? rows.length - 1 : 0;
+    const anchor = preferredIdx !== null && preferredIdx >= 0 && preferredIdx < rows.length
+      ? preferredIdx
+      : (selectedRowIndex !== null && selectedRowIndex >= 0 && selectedRowIndex < rows.length ? selectedRowIndex : fallbackIdx);
+    setAddAnchorIdx(anchor);
+    setAddPlacement(preferredPlacement || (rows.length > 0 ? 'BELOW' : 'END'));
+    setShowAddRowModal(true);
+  };
+
+  const handleConfirmAddRowModal = ({ placement, anchorIdx, dateOffsetDays, values }: InsertRowConfirmPayload) => {
+    const rows = diaryData?.rows || [];
+    const anchorRow = rows[anchorIdx] || null;
+    let targetIdx = rows.length;
+    if (placement === 'ABOVE') targetIdx = Math.max(0, anchorIdx);
+    else if (placement === 'BELOW') targetIdx = Math.min(rows.length, anchorIdx + 1);
+
+    insertRowAt(targetIdx, {
+      _refRow: placement === 'END' ? rows[rows.length - 1] : anchorRow,
+      dateOffsetDays,
+      train_no: (values.train_no || '').trim(),
+      from_station: (values.from_station || '').trim() || '---',
+      to_station: (values.to_station || '').trim() || '---',
+      dep_time: (values.dep_time || '').trim() || '---',
+      arr_time: (values.arr_time || '').trim() || '---',
+      eft_from: (values.eft_from || '').trim(),
+      eft_to: (values.eft_to || '').trim(),
+      remit_station: (values.remit_station || '').trim(),
+      remit_mr_no: (values.remit_mr_no || '').trim(),
+      remit_amount: (values.remit_amount || '').trim()
+    });
+    setShowAddRowModal(false);
+    setStatusMsg(`Inserted Diary row at Row #${targetIdx + 1}. Click "Save Changes" to store.`);
+    setTimeout(() => setStatusMsg(''), 5000);
   };
 
   // Sync real-time official arrival & departure timings directly from NTES (enquiry.indianrail.gov.in)
@@ -1058,12 +1166,14 @@ export default function DiaryDocument({
               {syncingNtes ? 'Syncing NTES...' : 'Sync Live Timings (Official NTES)'}
             </button>
             <button
-              onClick={handleAddRow}
+              type="button"
+              onClick={() => openAddRowModal()}
+              disabled={!diaryData || loading}
               className="btn btn-secondary"
               style={{ fontSize: '0.84rem', padding: '8px 14px', background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', color: '#22c55e', fontWeight: 600 }}
-              title="Add an extra row to the statement"
+              title="Choose a row/position in Diary and insert a row above, below, or at the end"
             >
-              + Add Row
+              + Add Row (Select Place)
             </button>
             <button
               onClick={handleResetToAuto}
@@ -1404,15 +1514,46 @@ export default function DiaryDocument({
             </div>
           )}
         </div>
+
+        {/* Sticky Quick Row-Placement Bar */}
+        <div style={{ marginTop: '10px' }}>
+          <DocumentRowQuickBar
+            hasSelection={selectedRowIndex !== null}
+            selectionSummary={selectedRowIndex !== null && diaryData?.rows?.[selectedRowIndex] ? (
+              <span>
+                Row #{selectedRowIndex + 1} (Page {selectedRowIndex < PAGE1_ROW_COUNT ? 1 : 2}) •{' '}
+                <strong>{diaryData.rows[selectedRowIndex].date_str || '(No date)'}</strong>{' '}
+                {diaryData.rows[selectedRowIndex].train_no ? `— Tr. ${diaryData.rows[selectedRowIndex].train_no}` : ''}
+              </span>
+            ) : undefined}
+            emptyHint="Click any row in Page 1 or Page 2 below to select it, then insert Above / Below or Delete"
+            onInsertAbove={() => {
+              if (selectedRowIndex !== null) openAddRowModal('above', selectedRowIndex);
+            }}
+            onInsertBelow={() => {
+              if (selectedRowIndex !== null) openAddRowModal('below', selectedRowIndex);
+            }}
+            onOpenModal={() => openAddRowModal(selectedRowIndex !== null ? 'below' : 'end', selectedRowIndex ?? undefined)}
+            onDeleteSelected={() => {
+              if (selectedRowIndex !== null) handleDeleteRow(selectedRowIndex);
+            }}
+          />
+        </div>
       </div>
 
       {/* Print Stylesheet for LEGAL LANDSCAPE PAPER SIZE (14 × 8.5 in) FIT TO PAGE */}
       <style>{`
+        .diary-row-selected td {
+          background: rgba(251, 191, 36, 0.22) !important;
+        }
         @page {
           size: legal landscape;
           margin: 4mm 6mm;
         }
         @media print {
+          .diary-row-selected td {
+            background: transparent !important;
+          }
           html, body, #root, .app-container, .main-content {
             display: block !important;
             background: #ffffff !important;
@@ -1596,7 +1737,13 @@ export default function DiaryDocument({
                 </thead>
                 <tbody>
                   {page1Rows.map((row, idx) => (
-                    <tr key={idx} style={{ height: '18px' }}>
+                    <tr
+                      key={idx}
+                      className={!row.isEmptyPadding && selectedRowIndex === idx ? 'diary-row-selected' : ''}
+                      onClick={() => !row.isEmptyPadding && setSelectedRowIndex(idx)}
+                      onFocus={() => !row.isEmptyPadding && setSelectedRowIndex(idx)}
+                      style={{ height: '18px', cursor: !row.isEmptyPadding ? 'pointer' : 'default' }}
+                    >
                       {/* 0. DATE */}
                       <td className="diary-cell" style={{ border: '1px solid #000', padding: 0, fontWeight: row.is_same_date_as_prev ? 'normal' : 'bold' }}>
                         <input
@@ -2019,7 +2166,13 @@ export default function DiaryDocument({
                   {page2Rows.map((row, p2Idx) => {
                     const actualIdx = PAGE1_ROW_COUNT + p2Idx;
                     return (
-                      <tr key={`p2-${p2Idx}`} style={{ height: '21px' }}>
+                      <tr
+                        key={`p2-${p2Idx}`}
+                        className={!row.isEmptyPadding && selectedRowIndex === actualIdx ? 'diary-row-selected' : ''}
+                        onClick={() => !row.isEmptyPadding && setSelectedRowIndex(actualIdx)}
+                        onFocus={() => !row.isEmptyPadding && setSelectedRowIndex(actualIdx)}
+                        style={{ height: '21px', cursor: !row.isEmptyPadding ? 'pointer' : 'default' }}
+                      >
                         {/* 0. DATE */}
                         <td className="diary-cell" style={{ border: '1px solid #000', padding: 0, fontWeight: row.is_same_date_as_prev ? 'normal' : 'bold' }}>
                           <input
@@ -2538,6 +2691,38 @@ export default function DiaryDocument({
             window.dispatchEvent(new CustomEvent('railway_duty_updated', { detail: { staffId: trainPickerModal.staffId, date: trainPickerModal.date } }));
             setTimeout(() => setStatusMsg(''), 5000);
           }}
+        />
+      )}
+      {diaryData && (
+        <DocumentRowPlacementModal
+          isOpen={showAddRowModal}
+          onClose={() => setShowAddRowModal(false)}
+          title="Add Row at Selected Place (Staff Diary)"
+          initialAnchorIdx={addAnchorIdx}
+          initialPlacement={addPlacement}
+          showDateOffsetToggle={true}
+          year={year}
+          month={month}
+          tables={[
+            {
+              key: 'diary',
+              label: 'Diary Statement Rows',
+              rows: rawRows,
+              getRowSummary: (r, i) => `Row #${i + 1} — ${r.date_str || '--'} | Tr. ${r.train_no || '---'} (${r.from_station || '---'} ➔ ${r.to_station || '---'})`,
+              fields: [
+                { key: 'train_no', label: 'Train No.', placeholder: 'e.g. 12603' },
+                { key: 'from_station', label: 'From Station', placeholder: 'e.g. --- or MAS', uppercase: true },
+                { key: 'to_station', label: 'To Station', placeholder: 'e.g. GNT', uppercase: true },
+                { key: 'dep_time', label: 'Dep. Time', placeholder: 'e.g. ---' },
+                { key: 'arr_time', label: 'Arr. Time', placeholder: 'e.g. 00:25' },
+                { key: 'eft_from', label: 'EFT From', placeholder: 'Optional' },
+                { key: 'eft_to', label: 'EFT To', placeholder: 'Optional' },
+                { key: 'remit_station', label: 'Remit Station', placeholder: 'e.g. GNT', uppercase: true },
+                { key: 'remit_mr_no', label: 'MR No.', placeholder: 'Optional' }
+              ]
+            }
+          ]}
+          onConfirmInsert={handleConfirmAddRowModal}
         />
       )}
     </div>

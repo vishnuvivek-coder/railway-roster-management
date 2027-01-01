@@ -257,7 +257,7 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
         rowOrder++;
         rows.push({
           id: savedMatch ? savedMatch.id : null,
-          row_order: rowOrder,
+          row_order: (savedMatch && savedMatch.row_order) ? savedMatch.row_order : rowOrder,
           link_number: taRow.link_number || null,
           date_str: taDateDisplay,
           date_iso: dIso,
@@ -322,10 +322,11 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
     }
   }
 
-  // Preserve any extra standalone manual rows that contain EFT / Remittance entries (e.g. "+ Add Row")
+  // Preserve any extra standalone manual rows that contain Train No., EFT, or Remittance entries (e.g. "+ Add Row")
   for (const s of savedEntries) {
     if (usedSavedIds.has(s.id)) continue;
-    const hasEftOrRemit = Boolean(
+    const hasCustomContent = Boolean(
+      String(s.train_no || '').trim() ||
       String(s.eft_from || '').trim() ||
       String(s.eft_to || '').trim() ||
       s.total_issued ||
@@ -336,17 +337,19 @@ async function generateStaffDiary(db, staffId, year, month, startDate = null, en
       String(s.remit_station || '').trim() ||
       s.remit_amount
     );
-    if (!hasEftOrRemit) continue;
+    const isExplicitManual = Boolean(s.is_manual_row);
+    if (!hasCustomContent && !isExplicitManual) continue;
 
     const dIso = resolveDutyDateIso(s) || '';
     const dStr = s.date_str || '';
     rowOrder++;
     rows.push({
       ...s,
-      row_order: rowOrder,
+      row_order: s.row_order || rowOrder,
       date_iso: dIso,
       cases_count: s.cases_count ?? s.no_of_cases ?? null,
       collected_amount: s.collected_amount ?? s.collected_rs ?? null,
+      is_manual_row: isExplicitManual,
       is_same_date_as_prev: rows.length > 0 && rows[rows.length - 1].date_str === dStr
     });
   }

@@ -3,6 +3,12 @@ import SearchableStaffSelect from './SearchableStaffSelect';
 import DigitalSignatureModal from './DigitalSignatureModal';
 import { getDefaultDigitalSignature } from './signatureUtils';
 import { printElement, downloadPdfFromElement } from './printUtils';
+import {
+  DocumentRowQuickBar,
+  DocumentRowPlacementModal,
+  shiftDocumentRowDate,
+  InsertRowConfirmPayload
+} from './DocumentRowPlacementModal';
 
 const API_BASE = '/api';
 
@@ -272,6 +278,12 @@ export default function NdaDocument({
   const setYear = propSetYear || setInternalYear;
   const month = propMonth !== undefined ? propMonth : internalMonth;
   const setMonth = propSetMonth || setInternalMonth;
+
+  // Selected row & Add Row at Selected Place state
+  const [selectedRowIndex, setSelectedRowIndex] = useState<number | null>(null);
+  const [showAddRowModal, setShowAddRowModal] = useState(false);
+  const [addAnchorIdx, setAddAnchorIdx] = useState<number>(0);
+  const [addPlacement, setAddPlacement] = useState<'BELOW' | 'ABOVE' | 'END'>('BELOW');
 
   // Period / Date Range state
   const [periodPreset, setPeriodPreset] = useState(() => {
@@ -732,39 +744,130 @@ export default function NdaDocument({
     setEditableMeta(prev => ({ ...prev, [field]: val }));
   };
 
-  // Add an extra custom row
-  const handleAddRow = () => {
+  // Insert row at chosen index (Above / Below / End) and recompute row_order / ditto flags / NDA total
+  const insertRowAt = (insertIdx: number, rowValues: Record<string, any> = {}) => {
     if (!journalData) return;
     setHasUnsavedChanges(true);
-    const existing = journalData.rows || [];
-    const lastRow = existing.length > 0 ? existing[existing.length - 1] : null;
-    const lastDate = lastRow ? lastRow.date_str : `1/${month}/${String(year).slice(-2)}`;
-    const lastDateIso = lastRow?.date_iso || `${year}-${String(month).padStart(2, '0')}-01`;
+    const existing = [...(journalData.rows || [])];
+    const safeIdx = Math.max(0, Math.min(existing.length, insertIdx));
+    const refRow =
+      rowValues._refRow ||
+      (safeIdx > 0 ? existing[safeIdx - 1] : existing[0]) ||
+      null;
+    const dateInfo = shiftDocumentRowDate(refRow, rowValues.dateOffsetDays || 0, year, month);
+
+    const trainNoVal = rowValues.train_no !== undefined ? rowValues.train_no : '';
+    const fromVal = rowValues.from_station !== undefined ? rowValues.from_station : '---';
+    const toVal = rowValues.to_station !== undefined ? rowValues.to_station : '---';
+    const schedDepVal = rowValues.sched_dep !== undefined ? rowValues.sched_dep : '---';
+    const schedArrVal = rowValues.sched_arr !== undefined ? rowValues.sched_arr : '---';
+    const actDepVal = rowValues.act_dep !== undefined ? rowValues.act_dep : '---';
+    const actArrVal = rowValues.act_arr !== undefined ? rowValues.act_arr : '---';
+
+    const explicitHrs = rowValues.night_hours !== undefined && rowValues.night_hours !== ''
+      ? Math.round(Math.max(0, parseFloat(rowValues.night_hours)))
+      : null;
+    const computedHrs = explicitHrs !== null && !isNaN(explicitHrs)
+      ? explicitHrs
+      : calculateNightDutyHours(
+          schedDepVal && schedDepVal !== '---' ? schedDepVal : actDepVal,
+          actArrVal && actArrVal !== '---' ? actArrVal : schedArrVal,
+          fromVal,
+          toVal,
+          trainNoVal
+        );
 
     const newRow = {
       id: null,
-      row_order: existing.length + 1,
-      link_number: 1,
-      date_str: lastDate,
-      date_iso: lastDateIso,
-      is_same_date_as_prev: existing.length > 0 && existing[existing.length - 1].date_str === lastDate,
-      train_no: '',
-      sched_dep: '',
-      sched_arr: '',
-      act_dep: '---',
-      act_arr: '---',
-      from_station: 'GNT',
-      to_station: '---',
-      night_hours: null
+      row_order: safeIdx + 1,
+      link_number: refRow?.link_number || 1,
+      date_str: dateInfo.date_str,
+      date_iso: dateInfo.date_iso,
+      is_same_date_as_prev: false,
+      train_no: trainNoVal,
+      sched_dep: schedDepVal,
+      sched_arr: schedArrVal,
+      act_dep: actDepVal,
+      act_arr: actArrVal,
+      from_station: fromVal,
+      to_station: toVal,
+      night_hours: computedHrs,
+      is_manual_row: true
     };
 
-    const updated = [...existing, newRow];
+    const updated = [
+      ...existing.slice(0, safeIdx),
+      newRow,
+      ...existing.slice(safeIdx)
+    ].map((r, i) => ({
+      ...r,
+      row_order: i + 1
+    }));
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+
     const total = updated.reduce((sum, r) => sum + (parseFloat(r.night_hours) || 0), 0);
     setJournalData({
       ...journalData,
       rows: updated,
       total_night_hours: Math.round(total)
     });
+    setSelectedRowIndex(safeIdx);
+  };
+
+  const handleDeleteRow = (rowIdx: number) => {
+    if (!journalData || !journalData.rows || rowIdx < 0 || rowIdx >= journalData.rows.length) return;
+    setHasUnsavedChanges(true);
+    const updated = journalData.rows
+      .filter((_, i) => i !== rowIdx)
+      .map((r, i) => ({ ...r, row_order: i + 1 }));
+    for (let i = 0; i < updated.length; i++) {
+      updated[i].is_same_date_as_prev = i > 0 && updated[i].date_str === updated[i - 1].date_str;
+    }
+    const total = updated.reduce((sum, r) => sum + (parseFloat(r.night_hours) || 0), 0);
+    setJournalData({
+      ...journalData,
+      rows: updated,
+      total_night_hours: Math.round(total)
+    });
+    setSelectedRowIndex(updated.length > 0 ? Math.min(rowIdx, updated.length - 1) : null);
+  };
+
+  const openAddRowModal = (preferredIdx: number | null = null, preferredPlacement: 'BELOW' | 'ABOVE' | 'END' | null = null) => {
+    if (!journalData) return;
+    const rows = journalData.rows || [];
+    const fallbackIdx = rows.length > 0 ? rows.length - 1 : 0;
+    const anchor = preferredIdx !== null && preferredIdx >= 0 && preferredIdx < rows.length
+      ? preferredIdx
+      : (selectedRowIndex !== null && selectedRowIndex >= 0 && selectedRowIndex < rows.length ? selectedRowIndex : fallbackIdx);
+    setAddAnchorIdx(anchor);
+    setAddPlacement(preferredPlacement || (rows.length > 0 ? 'BELOW' : 'END'));
+    setShowAddRowModal(true);
+  };
+
+  const handleConfirmAddRowModal = ({ placement, anchorIdx, dateOffsetDays, values }: InsertRowConfirmPayload) => {
+    const rows = journalData?.rows || [];
+    const anchorRow = rows[anchorIdx] || null;
+    let targetIdx = rows.length;
+    if (placement === 'ABOVE') targetIdx = Math.max(0, anchorIdx);
+    else if (placement === 'BELOW') targetIdx = Math.min(rows.length, anchorIdx + 1);
+
+    insertRowAt(targetIdx, {
+      _refRow: placement === 'END' ? rows[rows.length - 1] : anchorRow,
+      dateOffsetDays,
+      train_no: (values.train_no || '').trim(),
+      from_station: (values.from_station || '').trim() || '---',
+      to_station: (values.to_station || '').trim() || '---',
+      sched_dep: (values.sched_dep || '').trim() || '---',
+      sched_arr: (values.sched_arr || '').trim() || '---',
+      act_dep: (values.act_dep || '').trim() || '---',
+      act_arr: (values.act_arr || '').trim() || '---',
+      night_hours: (values.night_hours || '').trim()
+    });
+    setShowAddRowModal(false);
+    setStatusMsg(`Inserted NDA row at Row #${targetIdx + 1}. Click "Save Changes" to store.`);
+    setTimeout(() => setStatusMsg(''), 5000);
   };
 
   // Sync real-time official arrival & departure timings directly from NTES (enquiry.indianrail.gov.in)
@@ -1139,12 +1242,14 @@ export default function NdaDocument({
               {syncingNtes ? 'Syncing NTES...' : 'Sync Live Timings (Official NTES)'}
             </button>
             <button
-              onClick={handleAddRow}
+              type="button"
+              onClick={() => openAddRowModal()}
+              disabled={!journalData || loading}
               className="btn btn-secondary"
               style={{ fontSize: '0.84rem', padding: '8px 14px', background: 'rgba(34, 197, 94, 0.15)', border: '1px solid #22c55e', color: '#22c55e', fontWeight: 600 }}
-              title="Add an extra row to the statement"
+              title="Choose a row/position in NDA sheet and insert a row above, below, or at the end"
             >
-              + Add Row
+              + Add Row (Select Place)
             </button>
             <button
               onClick={handleResetToAuto}
@@ -1491,6 +1596,26 @@ export default function NdaDocument({
             </div>
           )}
         </div>
+
+        {/* Selected Row Quick Insert Bar */}
+        {journalData && (
+          <DocumentRowQuickBar
+            hasSelection={selectedRowIndex !== null && Boolean(rawRows[selectedRowIndex])}
+            selectionSummary={
+              selectedRowIndex !== null && rawRows[selectedRowIndex]
+                ? `Row #${selectedRowIndex + 1}: ${rawRows[selectedRowIndex].date_str || '--'} • Tr. ${rawRows[selectedRowIndex].train_no || '---'} (${rawRows[selectedRowIndex].from_station || '---'} ➔ ${rawRows[selectedRowIndex].to_station || '---'})`
+                : undefined
+            }
+            onInsertAbove={() => openAddRowModal(selectedRowIndex, 'ABOVE')}
+            onInsertBelow={() => openAddRowModal(selectedRowIndex, 'BELOW')}
+            onOpenModal={() => openAddRowModal()}
+            onDeleteSelected={() => {
+              if (selectedRowIndex !== null && rawRows[selectedRowIndex] && window.confirm(`Remove Row #${selectedRowIndex + 1} (${rawRows[selectedRowIndex].date_str} • Tr. ${rawRows[selectedRowIndex].train_no || 'blank'})?`)) {
+                handleDeleteRow(selectedRowIndex);
+              }
+            }}
+          />
+        )}
       </div>
 
       {/* Print Stylesheet for LEGAL PORTRAIT PAPER SIZE (8.5 × 14 in) FIT TO PAGE */}
@@ -1499,7 +1624,13 @@ export default function NdaDocument({
           size: legal portrait;
           margin: 6mm 8mm;
         }
+        .nda-row-selected td {
+          background: rgba(251, 191, 36, 0.22) !important;
+        }
         @media print {
+          .nda-row-selected td {
+            background: transparent !important;
+          }
           html, body, #root, .app-container, .main-content {
             display: block !important;
             background: #ffffff !important;
@@ -1719,7 +1850,13 @@ export default function NdaDocument({
                     const clean = (val: any) => (!val || val === '---' || val === '--') ? '' : val;
 
                     return (
-                      <tr key={`p1_${p1Idx}`} style={{ height: '24px' }}>
+                      <tr
+                        key={`p1_${p1Idx}`}
+                        className={!row.isPlaceholder && selectedRowIndex === p1Idx ? 'nda-row-selected' : ''}
+                        onClick={() => !row.isPlaceholder && setSelectedRowIndex(p1Idx)}
+                        onFocus={() => !row.isPlaceholder && setSelectedRowIndex(p1Idx)}
+                        style={{ height: '24px', cursor: !row.isPlaceholder ? 'pointer' : 'default' }}
+                      >
                         {/* 0. DATE */}
                         <td className="nda-cell" style={{ border: '1px solid #000', padding: 0, textAlign: 'center', verticalAlign: 'middle', fontWeight: isDitto ? 'normal' : 'bold' }}>
                           <input
@@ -1944,7 +2081,13 @@ export default function NdaDocument({
                     const clean = (val: any) => (!val || val === '---' || val === '--') ? '' : val;
 
                     return (
-                      <tr key={`p2_${p2Idx}`} style={{ height: '24px' }}>
+                      <tr
+                        key={`p2_${p2Idx}`}
+                        className={!row.isPlaceholder && selectedRowIndex === globalIdx ? 'nda-row-selected' : ''}
+                        onClick={() => !row.isPlaceholder && setSelectedRowIndex(globalIdx)}
+                        onFocus={() => !row.isPlaceholder && setSelectedRowIndex(globalIdx)}
+                        style={{ height: '24px', cursor: !row.isPlaceholder ? 'pointer' : 'default' }}
+                      >
                         {/* 0. DATE */}
                         <td className="nda-cell" style={{ border: '1px solid #000', padding: 0, textAlign: 'center', verticalAlign: 'middle', fontWeight: isDitto ? 'normal' : 'bold' }}>
                           <input
@@ -2171,6 +2314,38 @@ export default function NdaDocument({
           currentSignature={editableMeta.signature_data}
           authToken={authToken}
           onSaveSignature={handleSignatureSaved}
+        />
+      )}
+
+      {journalData && (
+        <DocumentRowPlacementModal
+          isOpen={showAddRowModal}
+          onClose={() => setShowAddRowModal(false)}
+          title="Add Row at Selected Place (NDA Statement)"
+          initialAnchorIdx={addAnchorIdx}
+          initialPlacement={addPlacement}
+          showDateOffsetToggle={true}
+          year={year}
+          month={month}
+          tables={[
+            {
+              key: 'nda',
+              label: 'NDA Journal Rows',
+              rows: rawRows,
+              getRowSummary: (r, i) => `Row #${i + 1} — ${r.date_str || '--'} | Tr. ${r.train_no || '---'} (${r.from_station || '---'} ➔ ${r.to_station || '---'}) [Act: ${r.act_dep || '---'}–${r.act_arr || '---'}]`,
+              fields: [
+                { key: 'train_no', label: 'Train No.', placeholder: 'e.g. 12603' },
+                { key: 'from_station', label: 'From Station', placeholder: 'e.g. --- or MAS', uppercase: true },
+                { key: 'to_station', label: 'To Station', placeholder: 'e.g. GNT', uppercase: true },
+                { key: 'sched_dep', label: 'Sched Dep.', placeholder: 'e.g. ---' },
+                { key: 'sched_arr', label: 'Sched Arr.', placeholder: 'e.g. ---' },
+                { key: 'act_dep', label: 'Act Dep.', placeholder: 'e.g. ---' },
+                { key: 'act_arr', label: 'Act Arr.', placeholder: 'e.g. 00:25' },
+                { key: 'night_hours', label: 'Night Hours', placeholder: 'Auto or e.g. 1' }
+              ]
+            }
+          ]}
+          onConfirmInsert={handleConfirmAddRowModal}
         />
       )}
     </div>
