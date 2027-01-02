@@ -379,7 +379,7 @@ initDb().then(async () => {
           await run(
             `INSERT INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until)
              VALUES (?, ?, ?, 0, NULL)
-             ON DUPLICATE KEY UPDATE pin_hash = COALESCE(staff_pins.pin_hash, VALUES(pin_hash)), staff_id = COALESCE(staff_pins.staff_id, VALUES(staff_id))`,
+             ON CONFLICT (pf_no) DO UPDATE SET pin_hash = COALESCE(staff_pins.pin_hash, EXCLUDED.pin_hash), staff_id = COALESCE(staff_pins.staff_id, EXCLUDED.staff_id)`,
             [pf, u.staff_id, u.pin_hash]
           ).catch(async () => {
             await run(`INSERT OR IGNORE INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until) VALUES (?, ?, ?, 0, NULL)`, [pf, u.staff_id, u.pin_hash]);
@@ -397,7 +397,7 @@ initDb().then(async () => {
           await run(
             `INSERT INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until)
              VALUES (?, ?, ?, 0, NULL)
-             ON DUPLICATE KEY UPDATE pin_hash = COALESCE(staff_pins.pin_hash, VALUES(pin_hash)), staff_id = COALESCE(staff_pins.staff_id, VALUES(staff_id))`,
+             ON CONFLICT (pf_no) DO UPDATE SET pin_hash = COALESCE(staff_pins.pin_hash, EXCLUDED.pin_hash), staff_id = COALESCE(staff_pins.staff_id, EXCLUDED.staff_id)`,
             [pf, s.id, s.pin_hash]
           ).catch(async () => {
             await run(`INSERT OR IGNORE INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until) VALUES (?, ?, ?, 0, NULL)`, [pf, s.id, s.pin_hash]);
@@ -407,22 +407,24 @@ initDb().then(async () => {
       }
     } catch (e) {}
 
-    // Mirror active PIN hashes to SQLite roster.db for offline and restart resilience (only if local file exists)
-    try {
-      const sqlitePath = path.join(__dirname, 'roster.db');
-      if (fs.existsSync(sqlitePath)) {
-        const sqlite3Module = require('sqlite3');
-        const sqlite = new sqlite3Module.Database(sqlitePath);
-        const activePins = await all("SELECT username, staff_id, pin_hash FROM users WHERE pin_hash IS NOT NULL AND pin_hash != ''");
-        for (const p of activePins) {
-          sqlite.run("UPDATE users SET pin_hash = ? WHERE LOWER(TRIM(username)) = ? OR staff_id = ?", [p.pin_hash, p.username.toLowerCase(), p.staff_id], () => {});
-          if (p.staff_id) {
-            sqlite.run("UPDATE staff SET pin_hash = ? WHERE id = ?", [p.pin_hash, p.staff_id], () => {});
+    // Mirror active PIN hashes to SQLite roster.db only when running on local SQLite engine
+    if (getDbEngine() === 'sqlite') {
+      try {
+        const sqlitePath = path.join(__dirname, 'roster.db');
+        if (fs.existsSync(sqlitePath)) {
+          const sqlite3Module = require('sqlite3');
+          const sqlite = new sqlite3Module.Database(sqlitePath);
+          const activePins = await all("SELECT username, staff_id, pin_hash FROM users WHERE pin_hash IS NOT NULL AND pin_hash != ''");
+          for (const p of activePins) {
+            sqlite.run("UPDATE users SET pin_hash = ? WHERE LOWER(TRIM(username)) = ? OR staff_id = ?", [p.pin_hash, p.username.toLowerCase(), p.staff_id], () => {});
+            if (p.staff_id) {
+              sqlite.run("UPDATE staff SET pin_hash = ? WHERE id = ?", [p.pin_hash, p.staff_id], () => {});
+            }
           }
+          sqlite.close();
         }
-        sqlite.close();
-      }
-    } catch (e) {}
+      } catch (e) {}
+    }
 
     // Clear only temporary NTES network run cache on startup, NEVER delete user data!
     try {
@@ -1083,7 +1085,7 @@ async function getStaffForDate(categoryId: any, dateStr: string | null) {
     let sql = `
       SELECT 
         sra.id as assignment_id,
-        COALESCE(sra.staff_id, CONCAT('vacant-', sra.row_position)) as id,
+        COALESCE(sra.staff_id, s.id) as id,
         sra.staff_name as name,
         COALESCE(sra.designation, s.designation, '') as designation,
         COALESCE(sra.category_id, s.category_id) as category_id,
@@ -1116,7 +1118,10 @@ async function getStaffForDate(categoryId: any, dateStr: string | null) {
     sql += ' ORDER BY sra.category_id ASC, sra.row_position ASC';
     const versioned = await all(sql, params);
     if (versioned && versioned.length > 0) {
-      return versioned;
+      return versioned.map((r: any) => ({
+        ...r,
+        id: r.id ?? `vacant-${r.row_position}`
+      }));
     }
   }
 
@@ -2615,7 +2620,7 @@ app.post('/api/auth/set-pin', async (req, res) => {
     await run(
       `INSERT INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until)
        VALUES (?, ?, ?, 0, NULL)
-       ON DUPLICATE KEY UPDATE pin_hash = VALUES(pin_hash), staff_id = VALUES(staff_id), failed_attempts = 0, locked_until = NULL`,
+       ON CONFLICT (pf_no) DO UPDATE SET pin_hash = EXCLUDED.pin_hash, staff_id = EXCLUDED.staff_id, failed_attempts = 0, locked_until = NULL`,
       [staffMember.pf_no.trim().toLowerCase(), staffMember.id, pinHash]
     ).catch(async () => {
       await run(`INSERT OR REPLACE INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until) VALUES (?, ?, ?, 0, NULL)`, [staffMember.pf_no.trim().toLowerCase(), staffMember.id, pinHash]);
@@ -2626,18 +2631,20 @@ app.post('/api/auth/set-pin', async (req, res) => {
       await run('UPDATE staff SET pin_hash = ? WHERE id = ?', [pinHash, staffMember.id]);
     } catch (e) {}
 
-    // Mirror to SQLite roster.db if available to guarantee persistence across restarts (only if file exists)
-    try {
-      const sqlitePath = path.join(__dirname, 'roster.db');
-      if (fs.existsSync(sqlitePath)) {
-        const sqlite3Module = require('sqlite3');
-        const sqlite = new sqlite3Module.Database(sqlitePath);
-        sqlite.run('UPDATE users SET pin_hash = ? WHERE LOWER(TRIM(username)) = ? OR staff_id = ?', [pinHash, cleanPf, staffMember.id], () => {});
-        sqlite.run('UPDATE staff SET pin_hash = ? WHERE id = ?', [pinHash, staffMember.id], () => {});
-        sqlite.run('INSERT OR REPLACE INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until) VALUES (?, ?, ?, 0, NULL)', [staffMember.pf_no.trim().toLowerCase(), staffMember.id, pinHash], () => {});
-        sqlite.close();
-      }
-    } catch (e) {}
+    // Mirror to SQLite roster.db only when running on local SQLite engine
+    if (getDbEngine() === 'sqlite') {
+      try {
+        const sqlitePath = path.join(__dirname, 'roster.db');
+        if (fs.existsSync(sqlitePath)) {
+          const sqlite3Module = require('sqlite3');
+          const sqlite = new sqlite3Module.Database(sqlitePath);
+          sqlite.run('UPDATE users SET pin_hash = ? WHERE LOWER(TRIM(username)) = ? OR staff_id = ?', [pinHash, cleanPf, staffMember.id], () => {});
+          sqlite.run('UPDATE staff SET pin_hash = ? WHERE id = ?', [pinHash, staffMember.id], () => {});
+          sqlite.run('INSERT OR REPLACE INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until) VALUES (?, ?, ?, 0, NULL)', [staffMember.pf_no.trim().toLowerCase(), staffMember.id, pinHash], () => {});
+          sqlite.close();
+        }
+      } catch (e) {}
+    }
 
     const token = jwt.sign(
       {
@@ -4279,13 +4286,32 @@ app.put('/api/staff/:id/details', requireAdmin, async (req, res) => {
       return res.status(404).json({ error: 'Staff member not found' });
     }
 
-    const cleanName = (name !== undefined && name !== null && String(name).trim() !== '') ? String(name).trim() : current.name;
-    const cleanDesg = (designation !== undefined && designation !== null && String(designation).trim() !== '') ? String(designation).trim() : current.designation;
-    const cleanCug = (cug_number !== undefined && cug_number !== null) ? (String(cug_number).trim() === '' ? null : String(cug_number).trim()) : current.cug_number;
-    const cleanContact = (contact_number !== undefined && contact_number !== null) ? (String(contact_number).trim() === '' ? null : String(contact_number).trim()) : current.contact_number;
-    const cleanEmail = (email !== undefined && email !== null) ? (String(email).trim() === '' ? null : String(email).trim()) : current.email;
-    const cleanPf = (pf_no !== undefined && pf_no !== null && String(pf_no).trim() !== '') ? String(pf_no).trim() : current.pf_no;
-    const cleanHrms = (hrms_id !== undefined && hrms_id !== null) ? String(hrms_id).trim() : current.hrms_id;
+    const isVacantName = (v: any) => {
+      const u = String(v ?? '').trim().toUpperCase();
+      return !u || u.includes('VACANT') || u === 'V' || u === '(V)';
+    };
+    const normalizeOptStr = (v: any) => {
+      if (v === undefined || v === null) return null;
+      const s = String(v).trim();
+      if (!s || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') return null;
+      return s;
+    };
+
+    const wasVacant = isVacantName(current.name);
+    const cleanNameInput = normalizeOptStr(name);
+    const cleanName = cleanNameInput !== null ? cleanNameInput : current.name;
+    const willBeVacant = isVacantName(cleanName);
+
+    const cleanDesg = designation !== undefined ? (normalizeOptStr(designation) || '') : current.designation;
+    const cleanCug = cug_number !== undefined ? normalizeOptStr(cug_number) : normalizeOptStr(current.cug_number);
+    const cleanContact = contact_number !== undefined ? normalizeOptStr(contact_number) : normalizeOptStr(current.contact_number);
+    const cleanEmail = email !== undefined ? normalizeOptStr(email) : normalizeOptStr(current.email);
+    const cleanPf = pf_no !== undefined ? normalizeOptStr(pf_no) : normalizeOptStr(current.pf_no);
+    const cleanHrms = hrms_id !== undefined ? normalizeOptStr(hrms_id) : normalizeOptStr(current.hrms_id);
+
+    if (wasVacant && willBeVacant) {
+      return res.status(400).json({ error: 'Please enter a valid Employee Name to fill this vacant place.' });
+    }
 
     await run(
       `UPDATE staff SET
@@ -4295,14 +4321,18 @@ app.put('/api/staff/:id/details', requireAdmin, async (req, res) => {
          contact_number = ?,
          email = ?,
          pf_no = ?,
-         hrms_id = ?
+         hrms_id = ?,
+         active = CASE WHEN ? = 1 THEN 1 ELSE active END
        WHERE id = ?`,
-      [cleanName, cleanDesg, cleanCug, cleanContact, cleanEmail, cleanPf, cleanHrms, id]
+      [cleanName, cleanDesg, cleanCug, cleanContact, cleanEmail, cleanPf, cleanHrms, (wasVacant && !willBeVacant) ? 1 : 0, id]
     );
 
-    // Sync to staff_roster_assignments if exists
+    // Sync to staff_roster_assignments if exists (marking is_vacant = 0 when filled)
     try {
-      await run('UPDATE staff_roster_assignments SET staff_name = ?, designation = ?, pf_no = ? WHERE staff_id = ?', [cleanName, cleanDesg, cleanPf, id]);
+      await run(
+        'UPDATE staff_roster_assignments SET staff_name = ?, designation = ?, pf_no = ?, is_vacant = ? WHERE staff_id = ?',
+        [cleanName, cleanDesg, cleanPf, willBeVacant ? 1 : 0, id]
+      );
     } catch (e) {}
 
     // Sync to seniority_list if matched
@@ -4322,9 +4352,19 @@ app.put('/api/staff/:id/details', requireAdmin, async (req, res) => {
     } catch (e) {}
 
     const updated = await get('SELECT * FROM staff WHERE id = ?', [id]);
-    await logAudit('Admin', 'UPDATE_STAFF_DETAILS', `Updated contact & official details for ${cleanName} (ID: ${id}, CUG: ${cleanCug || '-'}, Contact: ${cleanContact || '-'}, Email: ${cleanEmail || '-'}, PF: ${cleanPf || '-'}, HRMS: ${cleanHrms || '-'})`);
+    const actionType = (wasVacant && !willBeVacant) ? 'FILL_VACANT_SLOT' : 'UPDATE_STAFF_DETAILS';
+    const auditDesc = (wasVacant && !willBeVacant)
+      ? `Added employee '${cleanName}' to vacant place (ID: ${id}, Category: ${current.category_id || '-'}, Row: ${current.row_position || '-'}, PF: ${cleanPf || '-'}, Desg: ${cleanDesg || '-'})`
+      : `Updated contact & official details for ${cleanName} (ID: ${id}, CUG: ${cleanCug || '-'}, Contact: ${cleanContact || '-'}, Email: ${cleanEmail || '-'}, PF: ${cleanPf || '-'}, HRMS: ${cleanHrms || '-'})`;
+    await logAudit('Admin', actionType, auditDesc);
 
-    res.json({ success: true, message: 'Employee details updated successfully', staff: updated });
+    res.json({
+      success: true,
+      message: (wasVacant && !willBeVacant)
+        ? `Employee '${cleanName}' added to vacant place successfully`
+        : 'Employee details updated successfully',
+      staff: updated
+    });
   } catch (err: any) {
     console.error('Error updating staff details:', err);
     res.status(500).json({ error: err.message });
@@ -4505,62 +4545,91 @@ function getCorRestDay(rowPosition) {
 //   • Auto-Syncs To   : None
 //   • Summary         : GET /api/staff/cor-links-summary
 // ============================================================================
+async function buildCategoryLinksSummary(categoryId: number) {
+  const category = await get('SELECT * FROM categories WHERE id = ?', [categoryId]);
+  if (!category) return null;
+
+  const catLinks = await all(
+    `SELECT * FROM links 
+     WHERE category_id = ? 
+       AND (status = 'published' OR status IS NULL OR status = '')
+       AND (status != 'draft')
+       AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
+     ORDER BY link_number ASC`,
+    [categoryId]
+  );
+
+  const catStaff = await all(
+    `SELECT * FROM staff WHERE category_id = ? ORDER BY row_position ASC`,
+    [categoryId]
+  );
+
+  const isVacant = (name: any) => {
+    if (!name) return true;
+    const n = String(name).trim().toUpperCase();
+    return n.includes('VACANT') || n === 'V' || n === '(V)';
+  };
+
+  const linksSummary = catLinks.map((link: any) => {
+    const staffAtPos = catStaff.find((s: any) => Number(s.row_position) === Number(link.link_number));
+    const vacant = !staffAtPos || isVacant(staffAtPos.name);
+    const defaultRest = categoryId === 1
+      ? getCorRestDay(link.link_number)
+      : (staffAtPos?.rest_day || null);
+    return {
+      link_number: link.link_number,
+      train_numbers: link.train_numbers,
+      from_station: link.from_station,
+      to_station: link.to_station,
+      coaches: link.coaches,
+      is_rest: link.is_rest === 1,
+      scheduled_rest_day: defaultRest,
+      occupant: staffAtPos ? {
+        id: staffAtPos.id,
+        name: staffAtPos.name,
+        designation: staffAtPos.designation,
+        pf_no: staffAtPos.pf_no,
+        rest_day: staffAtPos.rest_day || defaultRest,
+        is_vacant: vacant
+      } : null,
+      is_vacant: vacant
+    };
+  });
+
+  return {
+    category,
+    total_links: catLinks.length,
+    links: linksSummary
+  };
+}
+
 app.get('/api/staff/cor-links-summary', async (req, res) => {
   try {
-    const corCategory = await get('SELECT * FROM categories WHERE id = 1');
-    if (!corCategory) {
+    const summary = await buildCategoryLinksSummary(1);
+    if (!summary) {
       return res.status(404).json({ error: 'COR category not found' });
     }
-
-    const corLinks = await all(
-      `SELECT * FROM links 
-       WHERE category_id = 1 
-         AND (status = 'published' OR status IS NULL OR status = '')
-         AND (status != 'draft')
-         AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
-       ORDER BY link_number ASC`
-    );
-
-    const corStaff = await all(
-      `SELECT * FROM staff WHERE category_id = 1 ORDER BY row_position ASC`
-    );
-
-    const isVacant = (name) => {
-      if (!name) return true;
-      const n = name.trim().toUpperCase();
-      return n.includes('VACANT') || n === 'V' || n === '(V)';
-    };
-
-    const linksSummary = corLinks.map(link => {
-      const staffAtPos = corStaff.find(s => s.row_position === link.link_number);
-      const vacant = !staffAtPos || isVacant(staffAtPos.name);
-      return {
-        link_number: link.link_number,
-        train_numbers: link.train_numbers,
-        from_station: link.from_station,
-        to_station: link.to_station,
-        coaches: link.coaches,
-        is_rest: link.is_rest === 1,
-        scheduled_rest_day: getCorRestDay(link.link_number),
-        occupant: staffAtPos ? {
-          id: staffAtPos.id,
-          name: staffAtPos.name,
-          designation: staffAtPos.designation,
-          pf_no: staffAtPos.pf_no,
-          rest_day: staffAtPos.rest_day || getCorRestDay(link.link_number),
-          is_vacant: vacant
-        } : null,
-        is_vacant: vacant
-      };
-    });
-
-    res.json({
-      category: corCategory,
-      total_links: corLinks.length,
-      links: linksSummary
-    });
-  } catch (err) {
+    res.json(summary);
+  } catch (err: any) {
     console.error('Error in /api/staff/cor-links-summary:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// GET /api/staff/regular-links-summary?category_id=2
+app.get('/api/staff/regular-links-summary', async (req, res) => {
+  try {
+    const catId = parseInt(String(req.query.category_id || '1'), 10);
+    if (isNaN(catId) || catId < 1 || catId === 4) {
+      return res.status(400).json({ error: 'Valid regular category_id (e.g. 1, 2, 3) is required' });
+    }
+    const summary = await buildCategoryLinksSummary(catId);
+    if (!summary) {
+      return res.status(404).json({ error: `Category ${catId} not found` });
+    }
+    res.json(summary);
+  } catch (err: any) {
+    console.error('Error in /api/staff/regular-links-summary:', err);
     res.status(500).json({ error: err.message });
   }
 });
@@ -4966,7 +5035,7 @@ app.put('/api/link-sets/:id', requireAdmin, async (req, res) => {
       );
       if (remainingSets.length > 0) {
         const topSet = remainingSets[0];
-        const memberCount = await get('SELECT count(*) as c FROM links WHERE link_set_id = ? AND (status = "published" OR status IS NULL OR status = "")', [topSet.id]);
+        const memberCount = await get("SELECT count(*) as c FROM links WHERE link_set_id = ? AND (status = 'published' OR status IS NULL OR status = '')", [topSet.id]);
         if (memberCount && memberCount.c > 0) {
           await run('UPDATE categories SET cycle_length = ? WHERE id = ?', [memberCount.c, origSet.category_id]);
         }
@@ -5116,7 +5185,7 @@ app.post('/api/link-sets/:id/deactivate', requireAdmin, async (req, res) => {
       );
       if (remainingSets.length > 0) {
         const topSet = remainingSets[0];
-        const memberCount = await get('SELECT count(*) as c FROM links WHERE link_set_id = ? AND (status = "published" OR status IS NULL OR status = "")', [topSet.id]);
+        const memberCount = await get("SELECT count(*) as c FROM links WHERE link_set_id = ? AND (status = 'published' OR status IS NULL OR status = '')", [topSet.id]);
         if (memberCount && memberCount.c > 0) {
           await run('UPDATE categories SET cycle_length = ? WHERE id = ?', [memberCount.c, origSet.category_id]);
         }
@@ -5221,7 +5290,7 @@ app.get('/api/links', async (req, res) => {
         params.push(category_id);
       }
     }
-    sql += ' ORDER BY category_id, CAST(link_number AS SIGNED) ASC, link_number ASC, date(effective_from) DESC';
+    sql += ' ORDER BY category_id, CAST(link_number AS INTEGER) ASC, link_number ASC, date(effective_from) DESC';
     let links = await all(sql, params);
     if (date) {
       links = links.map(link => {
@@ -10465,7 +10534,7 @@ app.get('/api/trains/searchable-list', authenticateToken, async (req, res) => {
         AND COALESCE(l.is_rest, 0) = 0
         AND l.category_id IN (1, 2, 3)
         AND (l.link_set_id IS NULL OR l.link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
-      ORDER BY l.category_id ASC, CAST(l.link_number AS SIGNED) ASC, COALESCE(l.effective_from, '2000-01-01') DESC, l.id DESC
+      ORDER BY l.category_id ASC, CAST(l.link_number AS INTEGER) ASC, COALESCE(l.effective_from, '2000-01-01') DESC, l.id DESC
     `);
 
     const nonDaily = await all('SELECT * FROM non_daily_trains ORDER BY train_number ASC');
@@ -11157,7 +11226,7 @@ app.post('/api/duty/self-edit-duty', authenticateToken, requireAdminOrSelfStaff(
                AND (status = 'published' OR status IS NULL OR status = '')
                AND (status != 'draft')
                AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))
-             ORDER BY CAST(link_number AS SIGNED) ASC, COALESCE(effective_from, '2000-01-01') DESC, id DESC`,
+             ORDER BY CAST(link_number AS INTEGER) ASC, COALESCE(effective_from, '2000-01-01') DESC, id DESC`,
             [targetCatId]
           );
           const linkByNo = new Map<number, any>();
@@ -21850,6 +21919,193 @@ app.post('/api/lr-sheet/remove-member', async (req, res) => {
   }
 });
 
+// ============================================================================
+// [ENDPOINT DATA-FLOW] POST /api/lr-sheet/shift-to-regular-link
+//   • Module          : Leave Reserve (LR) Sheet -> Regular Roster Links
+//   • Frontend Caller : ShiftLrToLinkModal.tsx (LRList.tsx)
+//   • Reads From DB   : staff, categories, links, staff_roster_assignments
+//   • Saves To DB     : staff, lr_sheet_records, staff_roster_assignments, links, categories, audit_logs
+//   • Summary         : Shifts a Leave Reserve (Category 4) employee into a Regular Link (Categories 1/2/3),
+//                       handling Vacant fill, Swap (Regular -> LR), or Insert & Shift Down cleanly.
+// ============================================================================
+app.post('/api/lr-sheet/shift-to-regular-link', requireAdmin, async (req, res) => {
+  try {
+    const {
+      staff_id,
+      target_category_id,
+      target_link_number,
+      target_action = 'FILL_VACANT', // 'FILL_VACANT' | 'SWAP' | 'INSERT_SHIFT'
+      new_designation,
+      new_rest_day
+    } = req.body;
+
+    const staffId = parseInt(String(staff_id || ''), 10);
+    const targetCatId = parseInt(String(target_category_id || ''), 10);
+    const targetLinkNum = parseInt(String(target_link_number || ''), 10);
+
+    if (!staffId || isNaN(targetCatId) || targetCatId < 1 || targetCatId === 4 || isNaN(targetLinkNum) || targetLinkNum < 1) {
+      return res.status(400).json({ error: 'Valid staff_id, regular target_category_id (not 4), and target_link_number are required.' });
+    }
+
+    const lrMember = await get('SELECT * FROM staff WHERE id = ?', [staffId]);
+    if (!lrMember) {
+      return res.status(404).json({ error: 'LR staff member not found' });
+    }
+    if (Number(lrMember.category_id) !== 4) {
+      return res.status(400).json({ error: `${lrMember.name} is not currently in Leave Reserve (Category 4).` });
+    }
+
+    const targetCategory = await get('SELECT * FROM categories WHERE id = ?', [targetCatId]);
+    if (!targetCategory) {
+      return res.status(404).json({ error: `Target category ${targetCatId} not found.` });
+    }
+
+    const isVacant = (name: any) => {
+      if (!name) return true;
+      const n = String(name).trim().toUpperCase();
+      return n.includes('VACANT') || n === 'V' || n === '(V)';
+    };
+
+    const currentOccupant = await get(
+      'SELECT * FROM staff WHERE category_id = ? AND row_position = ?',
+      [targetCatId, targetLinkNum]
+    );
+    const occupantIsVacant = !currentOccupant || isVacant(currentOccupant.name);
+
+    if (!occupantIsVacant && target_action !== 'SWAP' && target_action !== 'INSERT_SHIFT') {
+      return res.status(409).json({
+        error: `Link #${targetLinkNum} in ${targetCategory.name} is occupied by ${currentOccupant.name}. Choose Swap or Insert & Shift.`
+      });
+    }
+
+    const oldLrPos = lrMember.row_position;
+    const finalDesg = (new_designation && String(new_designation).trim())
+      ? String(new_designation).trim()
+      : (targetCatId === 1 ? 'CTI' : (lrMember.designation || 'TTI'));
+    const finalRestDay = (new_rest_day && String(new_rest_day).trim())
+      ? String(new_rest_day).trim().toUpperCase()
+      : (targetCatId === 1 ? getCorRestDay(targetLinkNum) : (currentOccupant?.rest_day || lrMember.rest_day || 'MON'));
+
+    let swappedOccupant: any = null;
+
+    await withTransaction(async () => {
+      if (currentOccupant) {
+        if (occupantIsVacant) {
+          await run('DELETE FROM staff WHERE id = ?', [currentOccupant.id]);
+        } else if (target_action === 'SWAP') {
+          swappedOccupant = currentOccupant;
+          await run('UPDATE staff SET row_position = -999 WHERE id = ?', [currentOccupant.id]);
+        } else if (target_action === 'INSERT_SHIFT') {
+          const toShift = await all(
+            'SELECT id, row_position FROM staff WHERE category_id = ? AND row_position >= ? ORDER BY row_position DESC',
+            [targetCatId, targetLinkNum]
+          );
+          for (const s of toShift) {
+            await run('UPDATE staff SET row_position = row_position + 1 WHERE id = ?', [s.id]);
+          }
+          try {
+            const sraToShift = await all(
+              'SELECT id, row_position FROM staff_roster_assignments WHERE category_id = ? AND row_position >= ? ORDER BY row_position DESC',
+              [targetCatId, targetLinkNum]
+            );
+            for (const a of sraToShift) {
+              await run('UPDATE staff_roster_assignments SET row_position = row_position + 1 WHERE id = ?', [a.id]);
+            }
+          } catch (_) {}
+        }
+      }
+
+      // Move LR employee into target regular link
+      await run(
+        `UPDATE staff
+         SET category_id = ?,
+             row_position = ?,
+             designation = ?,
+             rest_day = ?,
+             is_relieved = 0,
+             relieved_note = NULL,
+             active = 1
+         WHERE id = ?`,
+        [targetCatId, targetLinkNum, finalDesg, finalRestDay, staffId]
+      );
+
+      // Update / clear LR sheet records for shifted employee
+      try { await run('DELETE FROM lr_sheet_records WHERE staff_id = ?', [staffId]); } catch (_) {}
+
+      if (swappedOccupant) {
+        // Place swapped regular occupant into old LR slot
+        await run(
+          `UPDATE staff
+           SET category_id = 4,
+               row_position = ?,
+               is_relieved = 0,
+               relieved_note = NULL,
+               active = 1
+           WHERE id = ?`,
+          [oldLrPos || 1, swappedOccupant.id]
+        );
+        try {
+          await run(
+            `UPDATE staff_roster_assignments
+             SET category_id = 4, row_position = ?, staff_name = ?, designation = ?, pf_no = ?, is_vacant = 0
+             WHERE staff_id = ?`,
+            [oldLrPos || 1, swappedOccupant.name, swappedOccupant.designation || '', swappedOccupant.pf_no || null, swappedOccupant.id]
+          );
+        } catch (_) {}
+      }
+
+      // Sync versioned roster assignment at target link slot
+      try {
+        await run(
+          `UPDATE staff_roster_assignments
+           SET staff_id = ?, staff_name = ?, designation = ?, rest_day = ?, pf_no = ?, is_vacant = 0
+           WHERE category_id = ? AND row_position = ? AND (is_vacant = 1 OR staff_id IS NULL OR staff_id = ?)`,
+          [staffId, lrMember.name, finalDesg, finalRestDay, lrMember.pf_no || null, targetCatId, targetLinkNum, currentOccupant?.id || -1]
+        );
+      } catch (_) {}
+      try {
+        await run('DELETE FROM staff_roster_assignments WHERE category_id = 4 AND staff_id = ?', [staffId]);
+      } catch (_) {}
+
+      // Re-index remaining Category 4 LR staff sequentially (1..N) and sync cycle_length
+      const remainingCat4 = await all('SELECT id, rest_day FROM staff WHERE category_id = 4 ORDER BY row_position ASC, id ASC');
+      for (let i = 0; i < remainingCat4.length; i++) {
+        await run('UPDATE staff SET row_position = ? WHERE id = ?', [i + 1, remainingCat4[i].id]);
+        try {
+          await run(
+            'UPDATE links SET train_numbers = ? WHERE category_id = 4 AND link_number = ?',
+            [`LR-${i + 1} (${remainingCat4[i].rest_day || '-'} Rest)`, i + 1]
+          );
+        } catch (_) {}
+      }
+      try {
+        await run('UPDATE categories SET cycle_length = ? WHERE id = 4', [remainingCat4.length]);
+      } catch (_) {}
+    });
+
+    const updatedStaff = await get('SELECT * FROM staff WHERE id = ?', [staffId]);
+    const actionLabel = swappedOccupant
+      ? `Swapped '${lrMember.name}' (LR #${oldLrPos}) with '${swappedOccupant.name}' in ${targetCategory.name} Link #${targetLinkNum}`
+      : `Shifted '${lrMember.name}' (LR #${oldLrPos}) to ${targetCategory.name} Link #${targetLinkNum} (${finalDesg}, Rest: ${finalRestDay})`;
+
+    await logAudit(
+      req.user?.name || req.user?.username || 'Admin',
+      'SHIFT_LR_TO_REGULAR_LINK',
+      actionLabel
+    );
+
+    res.json({
+      success: true,
+      message: `${actionLabel}!`,
+      staff: updatedStaff,
+      swapped_occupant: swappedOccupant ? { id: swappedOccupant.id, name: swappedOccupant.name, lr_position: oldLrPos } : null
+    });
+  } catch (err: any) {
+    console.error('Error shifting LR member to regular link:', err);
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Serve compiled frontend in production (Single-Server Cloud Architecture)
 const possibleDistPaths = [
   path.join(__dirname, '..', 'frontend', 'dist'),
@@ -21934,16 +22190,18 @@ app.post('/api/db/json-import', async (req, res) => {
       return res.status(400).json({ error: 'Invalid backup format. "tables" object required.' });
     }
 
-    await run('BEGIN TRANSACTION');
-    try {
+    await withTransaction(async () => {
       for (const [tableName, rows] of Object.entries(tables)) {
         if (!Array.isArray(rows) || rows.length === 0) continue;
-        const tblExists = await get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [tableName]);
+        if (!/^[a-zA-Z0-9_]+$/.test(tableName)) continue;
+        const tblExists = getDbEngine() === 'postgres'
+          ? await get("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' AND tablename = ?", [tableName])
+          : await get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [tableName]);
         if (!tblExists) continue;
 
         await run(`DELETE FROM ${tableName}`);
 
-        const cols = Object.keys(rows[0]);
+        const cols = Object.keys(rows[0]).filter(c => /^[a-zA-Z0-9_]+$/.test(c));
         const placeholders = cols.map(() => '?').join(', ');
         const insertSql = `INSERT OR REPLACE INTO ${tableName} (${cols.join(', ')}) VALUES (${placeholders})`;
 
@@ -21951,13 +22209,13 @@ app.post('/api/db/json-import', async (req, res) => {
           const values = cols.map(c => row[c]);
           await run(insertSql, values);
         }
+
+        if (getDbEngine() === 'postgres' && cols.includes('id')) {
+          await get(`SELECT setval(pg_get_serial_sequence('${tableName}', 'id'), COALESCE(MAX(id), 1)) FROM ${tableName}`).catch(() => {});
+        }
       }
-      await run('COMMIT');
-      res.json({ success: true, message: 'Database restored successfully from backup!' });
-    } catch (txErr) {
-      await run('ROLLBACK');
-      throw txErr;
-    }
+    });
+    res.json({ success: true, message: 'Database restored successfully from backup!' });
   } catch (err) {
     console.error('Error importing JSON backup:', err);
     res.status(500).json({ error: err.message });

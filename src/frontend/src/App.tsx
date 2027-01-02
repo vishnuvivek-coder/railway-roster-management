@@ -15705,36 +15705,70 @@ export default function App() {
                         <tr key={person.id}>
                           <td><strong>{person.row_position}</strong></td>
                           <td>
-                            {person.name === '(VACANT)' ? (
-                              <span style={{ color: 'var(--color-text-muted)', fontStyle: 'italic' }}>(VACANT Slot)</span>
-                            ) : (
-                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                                <strong style={{ color: staffSearchQuery && person.name.toLowerCase().includes(staffSearchQuery.toLowerCase().trim()) ? 'var(--primary)' : 'inherit' }}>
-                                  {person.name}
-                                </strong>
-                                <button
-                                  type="button"
-                                  className="btn no-print"
-                                  onClick={() => setStaffDetailsTarget(person)}
-                                  style={{
-                                    padding: '1px 6px',
-                                    fontSize: '0.7rem',
-                                    fontWeight: 700,
-                                    borderRadius: '4px',
-                                    background: 'rgba(59, 130, 246, 0.15)',
-                                    color: '#60a5fa',
-                                    border: '1px solid rgba(59, 130, 246, 0.35)',
-                                    cursor: 'pointer',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    gap: '3px'
-                                  }}
-                                  title={`View & Edit ${person.name}'s Details (Phone, Email, PF, HRMS)`}
-                                >
-                                  <span>🪪</span> Details
-                                </button>
-                              </div>
-                            )}
+                            {(() => {
+                              const upperName = String(person.name || '').trim().toUpperCase();
+                              const isVacantRow = !upperName || upperName.includes('VACANT') || upperName === 'V' || upperName === '(V)';
+                              if (isVacantRow) {
+                                return (
+                                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                                    <span style={{ color: '#f59e0b', fontStyle: 'italic', fontWeight: 700 }}>
+                                      {person.name || '(VACANT Slot)'}
+                                    </span>
+                                    {isAdmin && (
+                                      <button
+                                        type="button"
+                                        className="btn no-print"
+                                        onClick={() => setStaffDetailsTarget({ ...person, _openInAddMode: true })}
+                                        style={{
+                                          padding: '2px 8px',
+                                          fontSize: '0.72rem',
+                                          fontWeight: 700,
+                                          borderRadius: '5px',
+                                          background: 'rgba(16, 185, 129, 0.18)',
+                                          color: '#34d399',
+                                          border: '1px solid rgba(16, 185, 129, 0.45)',
+                                          cursor: 'pointer',
+                                          display: 'inline-flex',
+                                          alignItems: 'center',
+                                          gap: '4px'
+                                        }}
+                                        title={`Add a new employee into vacant slot Row #${person.row_position}`}
+                                      >
+                                        ➕ Add Employee
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              }
+                              return (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                                  <strong style={{ color: staffSearchQuery && person.name.toLowerCase().includes(staffSearchQuery.toLowerCase().trim()) ? 'var(--primary)' : 'inherit' }}>
+                                    {person.name}
+                                  </strong>
+                                  <button
+                                    type="button"
+                                    className="btn no-print"
+                                    onClick={() => setStaffDetailsTarget(person)}
+                                    style={{
+                                      padding: '1px 6px',
+                                      fontSize: '0.7rem',
+                                      fontWeight: 700,
+                                      borderRadius: '4px',
+                                      background: 'rgba(59, 130, 246, 0.15)',
+                                      color: '#60a5fa',
+                                      border: '1px solid rgba(59, 130, 246, 0.35)',
+                                      cursor: 'pointer',
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: '3px'
+                                    }}
+                                    title={`View & Edit ${person.name}'s Details (Phone, Email, PF, HRMS)`}
+                                  >
+                                    <span>🪪</span> Details
+                                  </button>
+                                </div>
+                              );
+                            })()}
                           </td>
                           <td>{person.designation || '-'}</td>
                           <td>
@@ -17362,6 +17396,7 @@ export default function App() {
           onStaffUpdated={(updated) => {
             setAllStaffList(prev => prev.map(s => String(s.id) === String(updated.id) ? { ...s, ...updated } : s));
             setStaffList(prev => prev.map(s => String(s.id) === String(updated.id) ? { ...s, ...updated } : s));
+            fetchAllStaff();
             if (activeTab === 'daily-summary' || activeTab === 'daily') fetchDailyDuties();
             if (activeTab === 'staff') fetchStaff();
           }}

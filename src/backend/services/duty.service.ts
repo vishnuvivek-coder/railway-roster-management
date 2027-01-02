@@ -141,7 +141,7 @@ export async function changeDutyStatus(data: any, currentUser: string = 'Admin')
               await run('UPDATE overrides SET substitute_staff_id = NULL, substitute_name = NULL WHERE staff_id = ? AND date = ?', [existing.substitute_staff_id, dStr]);
             } else {
               // If this staff was sick/leave, remove the substitute's override & reset their muster record
-              await run('DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = "SUBSTITUTE"', [existing.substitute_staff_id, dStr]);
+              await run("DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = 'SUBSTITUTE'", [existing.substitute_staff_id, dStr]);
               await run('DELETE FROM muster_records WHERE staff_id = ? AND date = ?', [existing.substitute_staff_id, dStr]);
               // If substitute was an LR employee, clear their LR sheet record
               await run('DELETE FROM lr_sheet_records WHERE staff_id = ? AND date = ?', [existing.substitute_staff_id, dStr]);
@@ -194,7 +194,7 @@ export async function changeDutyStatus(data: any, currentUser: string = 'Admin')
               const subOv = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [staff_id, nextDateStr]);
               if (subOv && subOv.status === 'AVAILABLE_FOR_BOOKING') {
                 if (subOv.substitute_staff_id) {
-                  await run('DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = "SUBSTITUTE"', [subOv.substitute_staff_id, nextDateStr]);
+                  await run("DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = 'SUBSTITUTE'", [subOv.substitute_staff_id, nextDateStr]);
                   await run('DELETE FROM muster_records WHERE staff_id = ? AND date = ?', [subOv.substitute_staff_id, nextDateStr]);
                   await syncDocumentsAndEarningsForStaffDate(subOv.substitute_staff_id, nextDateStr, { dutyText: null, isLeaveOrRest: false });
                 }

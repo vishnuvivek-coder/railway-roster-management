@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { KNOWN_LINK_SETS, getLinkSetDetails } from './DutyEditModal';
+import { ShiftLrToLinkModal } from './ShiftLrToLinkModal';
 
 const QUICK_CODES = [
   { code: 'R', label: 'Weekly Rest', color: '#9ca3af', bg: 'rgba(156, 163, 175, 0.15)', border: 'rgba(156, 163, 175, 0.35)' },
@@ -390,6 +391,9 @@ export default function LRList({ isAdmin, authToken, API_BASE = '/api', allLinks
   const [memberToRemove, setMemberToRemove] = useState(null);
   const [removePermanent, setRemovePermanent] = useState(false);
   const [removingStaffId, setRemovingStaffId] = useState(null);
+
+  // Shift LR Member to Regular Link modal target
+  const [memberToShift, setMemberToShift] = useState<any>(null);
 
   // Fetch available staff database to select from
   const fetchAvailableStaff = async () => {
@@ -1778,6 +1782,30 @@ export default function LRList({ isAdmin, authToken, API_BASE = '/api', allLinks
                           }}
                         >
                           <span>✏️</span> Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMemberToShift(staff);
+                          }}
+                          title={`Shift ${staff.name} from LR to a Regular Link (COR / TTI / Ladies)`}
+                          style={{
+                            background: 'rgba(16, 185, 129, 0.14)',
+                            color: '#34d399',
+                            border: '1px solid rgba(16, 185, 129, 0.4)',
+                            borderRadius: '6px',
+                            padding: '4px 8px',
+                            fontSize: '0.74rem',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            transition: 'all 0.15s ease'
+                          }}
+                        >
+                          <span>🔀</span> Shift to Link
                         </button>
                         <button
                           type="button"
@@ -3693,32 +3721,59 @@ export default function LRList({ isAdmin, authToken, API_BASE = '/api', allLinks
               </div>
 
               {/* Action Buttons */}
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '16px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', borderTop: '1px solid rgba(255,255,255,0.08)', paddingTop: '16px' }}>
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={() => setMemberToEdit(null)}
-                  style={{ padding: '8px 18px', fontSize: '0.85rem' }}
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={savingEditMember}
-                  style={{
-                    padding: '8px 22px',
-                    fontSize: '0.85rem',
-                    fontWeight: 700,
-                    background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: '8px',
-                    boxShadow: '0 2px 8px rgba(37, 99, 235, 0.4)'
+                  onClick={() => {
+                    const target = memberToEdit;
+                    setMemberToEdit(null);
+                    setMemberToShift(target);
                   }}
+                  style={{
+                    padding: '8px 14px',
+                    fontSize: '0.82rem',
+                    fontWeight: 700,
+                    background: 'rgba(16, 185, 129, 0.16)',
+                    color: '#34d399',
+                    border: '1px solid rgba(16, 185, 129, 0.45)',
+                    borderRadius: '8px',
+                    cursor: 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px'
+                  }}
+                  title="Move this LR member into a Regular Link (Conductors COR, TTI Sleeper, or Ladies Staff)"
                 >
-                  {savingEditMember ? 'Saving...' : 'Save Changes'}
+                  <span>🔀</span> Shift to Regular Link
                 </button>
+                <div style={{ display: 'flex', gap: '10px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => setMemberToEdit(null)}
+                    style={{ padding: '8px 18px', fontSize: '0.85rem' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    className="btn btn-primary"
+                    disabled={savingEditMember}
+                    style={{
+                      padding: '8px 22px',
+                      fontSize: '0.85rem',
+                      fontWeight: 700,
+                      background: 'linear-gradient(135deg, #2563eb, #1d4ed8)',
+                      color: '#fff',
+                      border: 'none',
+                      borderRadius: '8px',
+                      boxShadow: '0 2px 8px rgba(37, 99, 235, 0.4)'
+                    }}
+                  >
+                    {savingEditMember ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </div>
               </div>
             </form>
           </div>
@@ -3887,6 +3942,22 @@ export default function LRList({ isAdmin, authToken, API_BASE = '/api', allLinks
           </div>
         </div>
       )}
+      {/* 🔀 SHIFT LR MEMBER TO REGULAR LINK MODAL */}
+      <ShiftLrToLinkModal
+        isOpen={!!memberToShift}
+        onClose={() => setMemberToShift(null)}
+        member={memberToShift}
+        authToken={getAuthToken()}
+        API_BASE={API_BASE}
+        onSuccess={async (msg) => {
+          setSyncNotice(msg);
+          await fetchSheet(year, month);
+          setTimeout(() => setSyncNotice(null), 6000);
+          window.dispatchEvent(new CustomEvent('railway_roster_data_updated', {
+            detail: { source: 'lr_shift_to_regular_link', timestamp: Date.now() }
+          }));
+        }}
+      />
     </div>
   );
 }

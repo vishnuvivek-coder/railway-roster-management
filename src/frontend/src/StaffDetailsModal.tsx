@@ -1,5 +1,15 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Staff, DutyItem } from './types/roster';
+
+const isVacantStaffName = (name?: string | null) => {
+  const u = String(name ?? '').trim().toUpperCase();
+  return !u || u.includes('VACANT') || u === 'V' || u === '(V)';
+};
+
+const cleanDetailField = (val?: string | null) => {
+  const s = String(val ?? '').trim();
+  return (!s || s.toLowerCase() === 'null' || s.toLowerCase() === 'undefined') ? '' : s;
+};
 
 export interface StaffDetailsModalProps {
   isOpen: boolean;
@@ -23,11 +33,13 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
   onStaffUpdated
 }) => {
   const [activeTab, setActiveTab] = useState<'single' | 'all'>('single');
+  const [directoryFilter, setDirectoryFilter] = useState<'active' | 'vacant'>('active');
   const [selectedStaff, setSelectedStaff] = useState<Staff | null>(null);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [saving, setSaving] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [notification, setNotification] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -39,6 +51,19 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
     hrms_id: ''
   });
 
+  const buildFormStateFromStaff = (target: Staff, clearIfVacant = false) => {
+    const vacant = isVacantStaffName(target.name);
+    return {
+      name: (clearIfVacant && vacant) ? '' : cleanDetailField(target.name),
+      designation: (clearIfVacant && vacant) ? '' : cleanDetailField(target.designation),
+      cug_number: cleanDetailField(target.cug_number),
+      contact_number: cleanDetailField(target.contact_number),
+      email: cleanDetailField(target.email),
+      pf_no: cleanDetailField(target.pf_no || (target as any).pf_number),
+      hrms_id: cleanDetailField(target.hrms_id)
+    };
+  };
+
   // Sync selected staff on prop change
   useEffect(() => {
     if (staff) {
@@ -47,31 +72,35 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
         (staffId && String(s.id) === String(staffId)) ||
         (s.name && (staff as any).name && s.name.trim().toLowerCase() === (staff as any).name.trim().toLowerCase())
       ) || (staff as unknown as Staff);
+      const openAddDirectly = Boolean((staff as any)._openInAddMode && isAdmin);
       setSelectedStaff(full);
-      setFormData({
-        name: full.name || (staff as any).name || '',
-        designation: full.designation || (staff as any).designation || '',
-        cug_number: full.cug_number || (staff as any).cug_number || '',
-        contact_number: full.contact_number || (staff as any).contact_number || '',
-        email: full.email || (staff as any).email || '',
-        pf_no: full.pf_no || (full as any).pf_number || (staff as any).pf_no || (staff as any).pf_number || '',
-        hrms_id: full.hrms_id || (staff as any).hrms_id || ''
-      });
-      setIsEditing(false);
+      setFormData(buildFormStateFromStaff(full, openAddDirectly));
+      setIsEditing(openAddDirectly);
       setNotification(null);
       setActiveTab('single');
+      setDirectoryFilter('active');
+      if (openAddDirectly) {
+        setTimeout(() => nameInputRef.current?.focus(), 60);
+      }
     }
-  }, [staff, allStaffList]);
+  }, [staff, allStaffList, isAdmin]);
 
   if (!isOpen || !selectedStaff) return null;
 
-  // Filter roster staff (only those in roster management, ignore vacant placeholders)
+  const isVacantSelected = isVacantStaffName(selectedStaff.name);
+
+  // Separate active roster personnel from vacant slots
   const rosterStaffList = (allStaffList || []).filter(s => 
-    s.name && !s.name.toUpperCase().includes('VACANT') &&
+    !isVacantStaffName(s.name) &&
+    s.category_id !== null && s.category_id !== undefined
+  );
+  const vacantStaffList = (allStaffList || []).filter(s =>
+    isVacantStaffName(s.name) &&
     s.category_id !== null && s.category_id !== undefined
   );
 
-  const filteredDirectory = rosterStaffList.filter(s => {
+  const directorySourceList = directoryFilter === 'vacant' ? vacantStaffList : rosterStaffList;
+  const filteredDirectory = directorySourceList.filter(s => {
     if (!searchQuery.trim()) return true;
     const q = searchQuery.toLowerCase().trim();
     return (
@@ -82,24 +111,27 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
       (s.cug_number && s.cug_number.includes(q)) ||
       (s.contact_number && s.contact_number.includes(q)) ||
       (s.email && s.email.toLowerCase().includes(q)) ||
-      (s.hrms_id && s.hrms_id.toLowerCase().includes(q))
+      (s.hrms_id && s.hrms_id.toLowerCase().includes(q)) ||
+      (s.row_position && String(s.row_position).includes(q))
     );
   });
 
-  const handleSelectStaffFromDirectory = (target: Staff) => {
+  const startEditOrAddEmployee = (target: Staff = selectedStaff) => {
+    setFormData(buildFormStateFromStaff(target, true));
+    setIsEditing(true);
+    setNotification(null);
+    setTimeout(() => nameInputRef.current?.focus(), 60);
+  };
+
+  const handleSelectStaffFromDirectory = (target: Staff, startEditing = false) => {
     setSelectedStaff(target);
-    setFormData({
-      name: target.name || '',
-      designation: target.designation || '',
-      cug_number: target.cug_number || '',
-      contact_number: target.contact_number || '',
-      email: target.email || '',
-      pf_no: target.pf_no || target.pf_number || '',
-      hrms_id: target.hrms_id || ''
-    });
-    setIsEditing(false);
+    setFormData(buildFormStateFromStaff(target, startEditing));
+    setIsEditing(startEditing);
     setNotification(null);
     setActiveTab('single');
+    if (startEditing) {
+      setTimeout(() => nameInputRef.current?.focus(), 60);
+    }
   };
 
   const handleSave = async (e?: React.FormEvent) => {
@@ -109,6 +141,16 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
       return;
     }
     if (!selectedStaff || !selectedStaff.id) return;
+
+    const cleanName = formData.name.trim();
+    if (!cleanName || (isVacantSelected && isVacantStaffName(cleanName))) {
+      setNotification({
+        text: '❌ Please enter a valid Employee Name to add to this vacant place.',
+        type: 'error'
+      });
+      nameInputRef.current?.focus();
+      return;
+    }
 
     setSaving(true);
     setNotification(null);
@@ -120,7 +162,10 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${authToken}`
         },
-        body: JSON.stringify(formData)
+        body: JSON.stringify({
+          ...formData,
+          name: cleanName
+        })
       });
 
       const data = await res.json();
@@ -129,10 +174,13 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
       }
 
       setSelectedStaff(data.staff);
+      setFormData(buildFormStateFromStaff(data.staff, false));
       onStaffUpdated(data.staff);
       setIsEditing(false);
       setNotification({
-        text: `✅ Details updated successfully for ${data.staff.name}`,
+        text: isVacantSelected
+          ? `✅ Employee '${data.staff.name}' added to vacant place successfully!`
+          : `✅ Details updated successfully for ${data.staff.name}`,
         type: 'success'
       });
       setTimeout(() => setNotification(null), 4000);
@@ -313,11 +361,28 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#f4f4f5' }}>
-                    Official Details for <span style={{ color: 'var(--primary, #d4a15c)' }}>{selectedStaff.name}</span>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#f4f4f5', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                    <span>
+                      {isVacantSelected ? 'Vacant Place in Roster:' : 'Official Details for'}{' '}
+                      <span style={{ color: isVacantSelected ? '#f59e0b' : 'var(--primary, #d4a15c)' }}>{selectedStaff.name}</span>
+                    </span>
+                    {isVacantSelected && (
+                      <span style={{
+                        fontSize: '0.7rem',
+                        fontWeight: 800,
+                        padding: '2px 8px',
+                        borderRadius: '999px',
+                        background: 'rgba(245, 158, 11, 0.16)',
+                        color: '#fbbf24',
+                        border: '1px solid rgba(245, 158, 11, 0.4)'
+                      }}>
+                        OPEN POST — READY TO FILL
+                      </span>
+                    )}
                   </div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary, #a1a1aa)', marginTop: '2px' }}>
-                    Designation: <strong>{selectedStaff.designation || '-'}</strong> • Category ID: {selectedStaff.category_id || '-'}
+                    Designation: <strong>{cleanDetailField(selectedStaff.designation) || '-'}</strong> • Category ID: {selectedStaff.category_id || '-'}
+                    {selectedStaff.row_position ? ` • Row SL No: #${selectedStaff.row_position}` : ''}
                   </div>
                 </div>
 
@@ -327,19 +392,25 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                       <button
                         type="button"
                         className="btn btn-primary"
-                        onClick={() => setIsEditing(true)}
+                        onClick={() => startEditOrAddEmployee(selectedStaff)}
                         style={{
-                          padding: '6px 14px',
-                          fontSize: '0.82rem',
-                          fontWeight: 700,
+                          padding: '7px 16px',
+                          fontSize: '0.84rem',
+                          fontWeight: 800,
                           borderRadius: '6px',
                           display: 'inline-flex',
                           alignItems: 'center',
                           gap: '6px',
-                          cursor: 'pointer'
+                          cursor: 'pointer',
+                          ...(isVacantSelected ? {
+                            background: 'linear-gradient(135deg, #10b981 0%, #059669 100%)',
+                            color: '#ffffff',
+                            border: 'none',
+                            boxShadow: '0 4px 14px rgba(16, 185, 129, 0.35)'
+                          } : {})
                         }}
                       >
-                        ✏️ Edit Details (Admin)
+                        {isVacantSelected ? '➕ Add Employee' : '✏️ Edit Details (Admin)'}
                       </button>
                     ) : (
                       <div style={{ display: 'flex', gap: '8px' }}>
@@ -348,15 +419,7 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                           className="btn btn-secondary"
                           onClick={() => {
                             setIsEditing(false);
-                            setFormData({
-                              name: selectedStaff.name || '',
-                              designation: selectedStaff.designation || '',
-                              cug_number: selectedStaff.cug_number || '',
-                              contact_number: selectedStaff.contact_number || '',
-                              email: selectedStaff.email || '',
-                              pf_no: selectedStaff.pf_no || selectedStaff.pf_number || '',
-                              hrms_id: selectedStaff.hrms_id || ''
-                            });
+                            setFormData(buildFormStateFromStaff(selectedStaff, false));
                           }}
                           disabled={saving}
                           style={{ padding: '6px 12px', fontSize: '0.82rem' }}
@@ -382,7 +445,7 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                             cursor: saving ? 'not-allowed' : 'pointer'
                           }}
                         >
-                          {saving ? 'Saving...' : '💾 Save Changes'}
+                          {saving ? 'Saving...' : (isVacantSelected ? '➕ Add Employee' : '💾 Save Changes')}
                         </button>
                       </div>
                     )
@@ -428,83 +491,91 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                           {selectedStaff.name}
                         </td>
                         <td style={{ padding: '12px 14px', color: 'var(--color-text-secondary, #a1a1aa)' }}>
-                          {selectedStaff.designation || <span style={{ opacity: 0.35 }}>-</span>}
+                          {cleanDetailField(selectedStaff.designation) || <span style={{ opacity: 0.35 }}>-</span>}
                         </td>
                         <td style={{ padding: '12px 14px' }}>
-                          {selectedStaff.cug_number ? (
+                          {cleanDetailField(selectedStaff.cug_number) ? (
                             <a
-                              href={`tel:${selectedStaff.cug_number}`}
+                              href={`tel:${cleanDetailField(selectedStaff.cug_number)}`}
                               style={{ color: '#60a5fa', textDecoration: 'none', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                             >
-                              📞 {selectedStaff.cug_number}
+                              📞 {cleanDetailField(selectedStaff.cug_number)}
                             </a>
                           ) : (
                             <span style={{ opacity: 0.35 }}>-</span>
                           )}
                         </td>
                         <td style={{ padding: '12px 14px' }}>
-                          {selectedStaff.contact_number ? (
+                          {cleanDetailField(selectedStaff.contact_number) ? (
                             <a
-                              href={`tel:${selectedStaff.contact_number}`}
+                              href={`tel:${cleanDetailField(selectedStaff.contact_number)}`}
                               style={{ color: '#38bdf8', textDecoration: 'none', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                             >
-                              📱 {selectedStaff.contact_number}
+                              📱 {cleanDetailField(selectedStaff.contact_number)}
                             </a>
                           ) : (
                             <span style={{ opacity: 0.35 }}>-</span>
                           )}
                         </td>
                         <td style={{ padding: '12px 14px' }}>
-                          {selectedStaff.email ? (
+                          {cleanDetailField(selectedStaff.email) ? (
                             <a
-                              href={`mailto:${selectedStaff.email}`}
+                              href={`mailto:${cleanDetailField(selectedStaff.email)}`}
                               style={{ color: '#34d399', textDecoration: 'none', fontSize: '0.82rem' }}
                             >
-                              ✉️ {selectedStaff.email}
+                              ✉️ {cleanDetailField(selectedStaff.email)}
                             </a>
                           ) : (
                             <span style={{ opacity: 0.35 }}>-</span>
                           )}
                         </td>
                         <td style={{ padding: '12px 14px', fontWeight: 700, color: 'var(--primary, #d4a15c)' }}>
-                          {selectedStaff.pf_no || selectedStaff.pf_number || <span style={{ opacity: 0.35 }}>-</span>}
+                          {cleanDetailField(selectedStaff.pf_no || (selectedStaff as any).pf_number) || <span style={{ opacity: 0.35 }}>-</span>}
                         </td>
                         <td style={{ padding: '12px 14px', fontWeight: 700, color: '#a78bfa' }}>
-                          {selectedStaff.hrms_id || <span style={{ opacity: 0.35 }}>-</span>}
+                          {cleanDetailField(selectedStaff.hrms_id) || <span style={{ opacity: 0.35 }}>-</span>}
                         </td>
                         {isAdmin && (
-                          <td style={{ padding: '12px 14px', textAlign: 'center' }}>
+                          <td style={{ padding: '12px 14px', textAlign: 'center', whiteSpace: 'nowrap' }}>
                             <button
                               type="button"
                               className="btn btn-secondary"
-                              onClick={() => setIsEditing(true)}
+                              onClick={() => startEditOrAddEmployee(selectedStaff)}
                               style={{
                                 padding: '4px 10px',
                                 fontSize: '0.76rem',
                                 borderRadius: '5px',
-                                background: 'rgba(59, 130, 246, 0.15)',
-                                color: '#60a5fa',
-                                border: '1px solid rgba(59, 130, 246, 0.4)',
-                                cursor: 'pointer'
+                                cursor: 'pointer',
+                                ...(isVacantSelected ? {
+                                  background: 'rgba(16, 185, 129, 0.2)',
+                                  color: '#34d399',
+                                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                                  fontWeight: 700
+                                } : {
+                                  background: 'rgba(59, 130, 246, 0.15)',
+                                  color: '#60a5fa',
+                                  border: '1px solid rgba(59, 130, 246, 0.4)'
+                                })
                               }}
                             >
-                              ✏️ Edit
+                              {isVacantSelected ? '➕ Add Employee' : '✏️ Edit'}
                             </button>
                           </td>
                         )}
                       </tr>
                     ) : (
-                      /* EDIT MODE ROW (ADMIN ONLY) */
-                      <tr style={{ background: 'rgba(212, 161, 92, 0.08)' }}>
+                      /* EDIT / ADD MODE ROW (ADMIN ONLY) */
+                      <tr style={{ background: isVacantSelected ? 'rgba(16, 185, 129, 0.08)' : 'rgba(212, 161, 92, 0.08)' }}>
                         <td style={{ padding: '8px 10px' }}>
                           <input
+                            ref={nameInputRef}
                             type="text"
                             required
                             className="form-input"
                             value={formData.name}
                             onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                             style={{ width: '100%', minWidth: '130px', padding: '6px 8px', fontSize: '0.82rem', fontWeight: 700 }}
-                            placeholder="Employee Name"
+                            placeholder={isVacantSelected ? 'Enter New Employee Name *' : 'Employee Name'}
                           />
                         </td>
                         <td style={{ padding: '8px 10px' }}>
@@ -585,7 +656,7 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                               marginRight: '6px'
                             }}
                           >
-                            {saving ? '...' : '💾 Save'}
+                            {saving ? '...' : (isVacantSelected ? '➕ Add' : '💾 Save')}
                           </button>
                           <button
                             type="button"
@@ -634,22 +705,60 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
               >
                 <div>
                   <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#f4f4f5' }}>
-                    Complete Division Staff Contact Table ({filteredDirectory.length} of {rosterStaffList.length})
+                    {directoryFilter === 'vacant'
+                      ? `Vacant Places in Roster (${filteredDirectory.length} of ${vacantStaffList.length})`
+                      : `Complete Division Staff Contact Table (${filteredDirectory.length} of ${rosterStaffList.length})`}
                   </div>
                   <div style={{ fontSize: '0.78rem', color: 'var(--color-text-secondary, #a1a1aa)' }}>
-                    Exclusively collecting Ticket Checking Staff active in Roster Management.
+                    {directoryFilter === 'vacant'
+                      ? 'Click "Add Employee" on any vacant post to fill it while keeping row position & link intact.'
+                      : 'Exclusively collecting Ticket Checking Staff active in Roster Management.'}
                   </div>
                 </div>
 
-                <div style={{ width: '280px' }}>
-                  <input
-                    type="text"
-                    className="form-input"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="🔍 Search name, designation, PF, phone..."
-                    style={{ width: '100%', padding: '7px 12px', fontSize: '0.82rem', borderRadius: '8px' }}
-                  />
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={() => setDirectoryFilter('active')}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: directoryFilter === 'active' ? '1px solid var(--primary, #d4a15c)' : '1px solid var(--border-glass, rgba(255,255,255,0.12))',
+                      background: directoryFilter === 'active' ? 'rgba(212, 161, 92, 0.2)' : 'rgba(255,255,255,0.04)',
+                      color: directoryFilter === 'active' ? 'var(--primary, #d4a15c)' : 'var(--color-text-secondary, #a1a1aa)'
+                    }}
+                  >
+                    👥 Active ({rosterStaffList.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDirectoryFilter('vacant')}
+                    style={{
+                      padding: '6px 12px',
+                      borderRadius: '8px',
+                      fontSize: '0.78rem',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      border: directoryFilter === 'vacant' ? '1px solid #10b981' : '1px solid var(--border-glass, rgba(255,255,255,0.12))',
+                      background: directoryFilter === 'vacant' ? 'rgba(16, 185, 129, 0.18)' : 'rgba(255,255,255,0.04)',
+                      color: directoryFilter === 'vacant' ? '#34d399' : 'var(--color-text-secondary, #a1a1aa)'
+                    }}
+                  >
+                    ➕ Vacant Places ({vacantStaffList.length})
+                  </button>
+                  <div style={{ width: '240px' }}>
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="🔍 Search name, PF, phone..."
+                      style={{ width: '100%', padding: '7px 12px', fontSize: '0.82rem', borderRadius: '8px' }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -721,34 +830,58 @@ export const StaffDetailsModal: React.FC<StaffDetailsModalProps> = ({
                           )}
                         </td>
                         <td style={{ padding: '8px 10px', fontWeight: 700, color: 'var(--primary, #d4a15c)' }}>
-                          {emp.pf_no || emp.pf_number || <span style={{ opacity: 0.35 }}>-</span>}
+                          {cleanDetailField(emp.pf_no || emp.pf_number) || <span style={{ opacity: 0.35 }}>-</span>}
                         </td>
                         <td style={{ padding: '8px 10px', color: '#a78bfa' }}>
-                          {emp.hrms_id || <span style={{ opacity: 0.35 }}>-</span>}
+                          {cleanDetailField(emp.hrms_id) || <span style={{ opacity: 0.35 }}>-</span>}
                         </td>
                         {isAdmin && (
                           <td style={{ padding: '8px 10px', textAlign: 'center' }}>
-                            <button
-                              type="button"
-                              className="btn btn-secondary"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                handleSelectStaffFromDirectory(emp);
-                                setIsEditing(true);
-                              }}
-                              style={{
-                                padding: '3px 8px',
-                                fontSize: '0.72rem',
-                                borderRadius: '4px',
-                                background: 'rgba(59, 130, 246, 0.15)',
-                                color: '#60a5fa',
-                                border: '1px solid rgba(59, 130, 246, 0.35)',
-                                cursor: 'pointer'
-                              }}
-                              title={`Edit ${emp.name}'s details`}
-                            >
-                              ✏️ Edit
-                            </button>
+                            {isVacantStaffName(emp.name) ? (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectStaffFromDirectory(emp, true);
+                                }}
+                                style={{
+                                  padding: '3px 9px',
+                                  fontSize: '0.72rem',
+                                  fontWeight: 700,
+                                  borderRadius: '4px',
+                                  background: 'rgba(16, 185, 129, 0.18)',
+                                  color: '#34d399',
+                                  border: '1px solid rgba(16, 185, 129, 0.45)',
+                                  cursor: 'pointer',
+                                  whiteSpace: 'nowrap'
+                                }}
+                                title={`Add new employee into ${emp.name} (Category ${emp.category_id}, Row ${emp.row_position || '-'})`}
+                              >
+                                ➕ Add Employee
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="btn btn-secondary"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSelectStaffFromDirectory(emp, true);
+                                }}
+                                style={{
+                                  padding: '3px 8px',
+                                  fontSize: '0.72rem',
+                                  borderRadius: '4px',
+                                  background: 'rgba(59, 130, 246, 0.15)',
+                                  color: '#60a5fa',
+                                  border: '1px solid rgba(59, 130, 246, 0.35)',
+                                  cursor: 'pointer'
+                                }}
+                                title={`Edit ${emp.name}'s details`}
+                              >
+                                ✏️ Edit
+                              </button>
+                            )}
                           </td>
                         )}
                       </tr>

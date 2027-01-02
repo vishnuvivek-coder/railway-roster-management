@@ -173,7 +173,7 @@ export async function getAndroidGatewayConfigStatus(): Promise<AndroidSmsGateway
       devices: [],
       activeDevice: null,
       error: 'Gateway credentials missing from Railway / .env environment variables (ANDROID_SMS_GATEWAY_LOGIN and ANDROID_SMS_GATEWAY_PASSWORD).',
-      description: 'Simulation mode active. Formatted messages are logged to MySQL database. Set credentials to transmit through your personal Android SIM card.'
+      description: 'Simulation mode active. Formatted messages are logged to database. Set credentials to transmit through your personal Android SIM card.'
     };
   }
 
@@ -232,7 +232,7 @@ export async function dispatchAndroidSimSms(params: {
       success: true,
       status: 'SIMULATED',
       sid: simulatedSid,
-      gatewayResponse: { mode: 'SIMULATION_MODE', note: 'Saved to MySQL database' }
+      gatewayResponse: { mode: 'SIMULATION_MODE', note: 'Saved to database' }
     };
   }
 

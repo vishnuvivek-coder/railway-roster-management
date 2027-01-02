@@ -19,7 +19,7 @@ export async function getLinkSets(categoryId?: any) {
     sql += ' WHERE ls.category_id = ?';
     params.push(categoryId);
   }
-  sql += ' ORDER BY ls.category_id ASC, CASE WHEN ls.status = "published" THEN 0 ELSE 1 END, ls.id DESC';
+  sql += " ORDER BY ls.category_id ASC, CASE WHEN ls.status = 'published' THEN 0 ELSE 1 END, ls.id DESC";
   return await all(sql, params);
 }
 
@@ -58,7 +58,7 @@ export async function duplicateLinkSet(id: any, customName?: string) {
   let origLinks: any[] = await all('SELECT * FROM links WHERE link_set_id = ? ORDER BY link_number ASC, id ASC', [origSet.id]);
   if (!origLinks || origLinks.length === 0) {
     origLinks = await all(
-      'SELECT * FROM links WHERE category_id = ? AND (status = "published" OR status IS NULL OR status = "") ORDER BY link_number ASC, id ASC',
+      "SELECT * FROM links WHERE category_id = ? AND (status = 'published' OR status IS NULL OR status = '') ORDER BY link_number ASC, id ASC",
       [origSet.category_id]
     );
   }
@@ -262,7 +262,7 @@ export async function getLinks(query: any) {
       sql += ' AND status = ?';
       params.push(status);
       if (status === 'published') {
-        sql += ' AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = "published" OR status IS NULL))';
+        sql += " AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))";
       }
     } else {
       sql += " AND (status = 'published' OR status IS NULL OR status = '') AND (status != 'draft') AND (link_set_id IS NULL OR link_set_id IN (SELECT id FROM link_sets WHERE status = 'published' OR status IS NULL))";
@@ -272,7 +272,7 @@ export async function getLinks(query: any) {
       params.push(category_id);
     }
   }
-  sql += ' ORDER BY category_id, CAST(link_number AS SIGNED) ASC, link_number ASC, date(effective_from) DESC';
+  sql += ' ORDER BY category_id, CAST(link_number AS INTEGER) ASC, link_number ASC, date(effective_from) DESC';
   let links: any[] = await all(sql, params);
 
   if (date) {

@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { get, all, run } from '../db';
+import { get, all, run, withTransaction, getDbEngine } from '../db';
 import { ApiError } from '../utils/api_error';
 import { ENDPOINT_GROUPS, FLAT_ENDPOINTS } from '../endpoint_registry';
 import { logAudit } from './audit.service';
@@ -51,16 +51,18 @@ export async function jsonImport(tables: Record<string, any[]>) {
     throw new ApiError(400, 'Invalid backup format. "tables" object required.');
   }
 
-  await run('BEGIN TRANSACTION');
-  try {
+  await withTransaction(async () => {
     for (const [tableName, rows] of Object.entries(tables)) {
       if (!Array.isArray(rows) || rows.length === 0) continue;
-      const tblExists = await get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [tableName]);
+      if (!/^[a-zA-Z0-9_]+$/.test(tableName)) continue;
+      const tblExists = getDbEngine() === 'postgres'
+        ? await get("SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' AND tablename = ?", [tableName])
+        : await get("SELECT name FROM sqlite_master WHERE type='table' AND name=?", [tableName]);
       if (!tblExists) continue;
 
       await run(`DELETE FROM ${tableName}`);
 
-      const cols = Object.keys(rows[0]);
+      const cols = Object.keys(rows[0]).filter(c => /^[a-zA-Z0-9_]+$/.test(c));
       const placeholders = cols.map(() => '?').join(', ');
       const insertSql = `INSERT OR REPLACE INTO ${tableName} (${cols.join(', ')}) VALUES (${placeholders})`;
 
@@ -68,13 +70,13 @@ export async function jsonImport(tables: Record<string, any[]>) {
         const values = cols.map(c => row[c]);
         await run(insertSql, values);
       }
+
+      if (getDbEngine() === 'postgres' && cols.includes('id')) {
+        await get(`SELECT setval(pg_get_serial_sequence('${tableName}', 'id'), COALESCE(MAX(id), 1)) FROM ${tableName}`).catch(() => {});
+      }
     }
-    await run('COMMIT');
-    return { success: true, message: 'Database restored successfully from backup!' };
-  } catch (txErr) {
-    await run('ROLLBACK');
-    throw txErr;
-  }
+  });
+  return { success: true, message: 'Database restored successfully from backup!' };
 }
 
 export async function submitFeedback(data: any, currentUser: any) {

@@ -486,7 +486,7 @@ export async function undoAuditLog(id: any) {
       const { staff_id, staff_name, date, replacement_staff_id, previous_override, previous_muster } = undoData;
       await restoreOverrideAndMuster(staff_id, date, previous_override, previous_muster);
       if (replacement_staff_id) {
-        await run('DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = "SUBSTITUTE"', [replacement_staff_id, date]);
+        await run("DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = 'SUBSTITUTE'", [replacement_staff_id, date]);
         await run('DELETE FROM muster_records WHERE staff_id = ? AND date = ?', [replacement_staff_id, date]);
       }
       undoneSuccess = true;
@@ -765,7 +765,7 @@ export async function undoAuditLog(id: any) {
       if (s) {
         const ovr = await get('SELECT * FROM overrides WHERE staff_id = ? AND date = ?', [s.id, dStr]);
         if (ovr && ovr.substitute_staff_id) {
-          await run('DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = "SUBSTITUTE"', [ovr.substitute_staff_id, dStr]);
+          await run("DELETE FROM overrides WHERE staff_id = ? AND date = ? AND status = 'SUBSTITUTE'", [ovr.substitute_staff_id, dStr]);
           await run('DELETE FROM muster_records WHERE staff_id = ? AND date = ?', [ovr.substitute_staff_id, dStr]);
         }
         await run('DELETE FROM overrides WHERE staff_id = ? AND date = ?', [s.id, dStr]);

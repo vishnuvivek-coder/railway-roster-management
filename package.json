@@ -9,17 +9,18 @@
         "dev:backend": "tsx src/backend/server.ts",
         "dev:frontend": "npm run dev --prefix src/frontend",
         "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\"",
-        "migrate:mysql": "tsx src/backend/migrate_to_mysql.ts",
-        "sync:db": "tsx src/backend/sync_mysql_to_sqlite.ts",
+        "migrate:postgres": "tsx src/backend/migrate_to_postgres.ts",
         "typecheck": "tsc --noEmit && npm --prefix src/frontend run build"
     },
     "dependencies": {
+        "@neon/config": "^1.20.2",
+        "@neon/env": "^2.2.3",
         "bcryptjs": "^3.0.3",
         "cors": "^2.8.5",
         "dotenv": "^18.0.7",
         "express": "^4.19.2",
         "jsonwebtoken": "^9.0.3",
-        "mysql2": "^3.24.5",
+        "pg": "^8.23.1",
         "tsx": "^4.23.15",
         "twilio": "^6.3.0",
         "typescript": "^7.0.2"
@@ -28,6 +29,7 @@
         "@types/cors": "^2.8.19",
         "@types/express": "^5.0.6",
         "@types/node": "^26.6.5",
+        "@types/pg": "^8.23.1",
         "concurrently": "^10.0.3"
     },
     "optionalDependencies": {

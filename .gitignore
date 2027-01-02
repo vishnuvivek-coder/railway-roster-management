@@ -18,11 +18,14 @@ src/backend/aiven-ca.pem
 # Database Backups
 backups/
 *.sql
+!src/backend/postgres_schema.sql
 *.dump
 
 # Generated export documents
 *.pdf
+*.tsbuildinfo
 
 # Private local environment overrides
 .env.local
 .env.*.local
+.neon

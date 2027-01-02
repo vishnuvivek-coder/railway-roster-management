@@ -1,22 +1,31 @@
 require('dotenv').config();
-// sqlite3 is loaded lazily — only when the SQLite code path is actually taken
-// (local development fallback). In production with MySQL it is never imported,
-// so the server starts correctly even if sqlite3 is not installed.
-const mysql = require('mysql2/promise');
+// sqlite3 is loaded lazily only when SQLite fallback is taken in local development.
+// Primary SQL engine is PostgreSQL via node-postgres ('pg').
+const { Pool, types: pgTypes } = require('pg');
 const path = require('path');
 const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const { applySeniorityPdfEnrichment } = require('./seniority_pdf_enrichment');
+const { buildPgConnectionConfig } = require('./pg_connection');
+
+// Align node-postgres type parsing with SQLite/MySQL JS return expectations:
+// - OID 20 (INT8 / COUNT(*) / BIGINT) -> integer number
+// - OID 1700 (NUMERIC / DECIMAL) -> float number
+// - OID 1082 (DATE), 1114 (TIMESTAMP), 1184 (TIMESTAMPTZ) -> raw string (no timezone shift)
+pgTypes.setTypeParser(20, (val: string) => (val === null ? null : parseInt(val, 10)));
+pgTypes.setTypeParser(1700, (val: string) => (val === null ? null : parseFloat(val)));
+pgTypes.setTypeParser(1082, (val: string) => val);
+pgTypes.setTypeParser(1114, (val: string) => val);
+pgTypes.setTypeParser(1184, (val: string) => val);
 
 const bundledDbPath = path.join(__dirname, 'roster.db');
 const dbPath = process.env.SQLITE_DB_PATH || process.env.DB_PATH || (fs.existsSync('/data') ? '/data/roster.db' : bundledDbPath);
-const schemaSqlPath = path.join(__dirname, 'mysql_schema.sql');
+const schemaSqlPath = path.join(__dirname, 'postgres_schema.sql');
 
-// Lazy SQLite instance — created on first use, never in production MySQL mode.
+// Lazy SQLite instance — created only when falling back to local SQLite in dev.
 let _sqliteDb: any = null;
 function getSqliteDb() {
   if (_sqliteDb) return _sqliteDb;
-  // Ensure persistent storage directory exists & seed-copy bundled DB on first mount boot
   try {
     const dbDir = path.dirname(dbPath);
     if (!fs.existsSync(dbDir)) {
@@ -29,16 +38,13 @@ function getSqliteDb() {
   } catch (copyErr: any) {
     console.warn(`[DB Engine] Could not initialize persistent DB path ${dbPath}:`, copyErr?.message || copyErr);
   }
-  // Dynamically require sqlite3 so the module can be loaded on production
-  // servers where sqlite3 is not installed (it is an optionalDependency).
   let sqlite3: any;
   try {
     sqlite3 = require('sqlite3').verbose();
   } catch (e) {
     throw new Error(
-      '[DB Engine] sqlite3 native module is not available. ' +
-      'In production, set DB_TYPE=mysql and configure MySQL environment variables. ' +
-      'For local development, run: npm install sqlite3'
+      '[DB Engine] Neither PostgreSQL nor sqlite3 is configured. ' +
+      'Configure DATABASE_URL (or PGHOST/PGUSER/PGPASSWORD/PGDATABASE) with DB_TYPE=postgres.'
     );
   }
   _sqliteDb = new sqlite3.Database(dbPath);
@@ -50,8 +56,8 @@ function getSqliteDb() {
 }
 
 /**
- * Checkpoints the SQLite WAL back into the main database file and closes active
- * DB connections cleanly so SIGINT/SIGTERM restarts never drop committed writes.
+ * Closes active database pools / SQLite WAL cleanly so SIGINT/SIGTERM restarts
+ * never drop committed writes or leave hanging connections.
  */
 let _closePromise: Promise<void> | null = null;
 const closeDatabase = async () => {
@@ -81,11 +87,11 @@ const closeDatabase = async () => {
           }
         });
       }
-      if (mysqlPool) {
-        const pool = mysqlPool;
-        mysqlPool = null;
+      if (pgPool) {
+        const pool = pgPool;
+        pgPool = null;
         await pool.end().catch(() => {});
-        console.log('[DB Shutdown] MySQL connection pool closed.');
+        console.log('[DB Shutdown] PostgreSQL connection pool closed.');
       }
     } catch (err: any) {
       console.warn('[DB Shutdown] Error closing database:', err?.message || err);
@@ -93,8 +99,9 @@ const closeDatabase = async () => {
   })();
   return _closePromise;
 };
-let mysqlPool = null;
-let activeEngine = 'sqlite'; // 'mysql' | 'sqlite'
+let pgPool: any = null;
+let activePgDatabaseLabel = '';
+let activeEngine = 'sqlite'; // 'postgres' | 'sqlite'
 let isInitializing = false;
 let initDbPromise: Promise<void> | null = null;
 
@@ -104,7 +111,7 @@ const ensureDbReady = async () => {
     try {
       await initDbPromise;
     } catch (e) {
-      // Fallback allowed
+      // Fallback allowed in local development
     }
   }
 };
@@ -112,54 +119,276 @@ const ensureDbReady = async () => {
 const { AsyncLocalStorage } = require('async_hooks');
 const txStorage = new AsyncLocalStorage();
 
-// Helper to normalize SQL syntax differences between SQLite and MySQL
-const normalizeSqlForMysql = (sql) => {
+// Tables that match ON CONFLICT targets for INSERT OR REPLACE / ON DUPLICATE KEY translation
+const PG_CONFLICT_TARGETS: Record<string, string[]> = {
+  actual_train_runs: ['train_no', 'run_date', 'station_code'],
+  daily_earnings_entries: ['date', 'staff_id'],
+  ta_approvals: ['staff_id', 'duty_date', 'train_no', 'from_station', 'to_station'],
+  muster_records: ['staff_id', 'date'],
+  overrides: ['staff_id', 'date'],
+  lr_sheet_records: ['staff_id', 'date'],
+  lr_duty_completions: ['staff_id', 'arrival_date'],
+  train_ta_nda_rules: ['category_id', 'link_number', 'train_number'],
+  slot_customizations: ['custom_key'],
+  general_summary_remittance: ['staff_id', 'month_year'],
+  staff_pins: ['pf_no'],
+  seniority_list: ['sl_no'],
+  categories: ['code'],
+  users: ['username'],
+  staff: ['category_id', 'row_position'],
+  duty_register_staff: ['entry_id', 'staff_id']
+};
+
+// Tables without an 'id' primary key column (do not append RETURNING id)
+const PG_NO_ID_TABLES = new Set(['duty_register_staff', 'slot_customizations', 'staff_pins']);
+
+/**
+ * Splits a SQL query into code, single-quoted string literals, and comments so
+ * keyword/placeholder normalization never mutates literal string values.
+ */
+function splitSqlSegments(sql: string): Array<{ type: 'code' | 'string' | 'comment'; text: string }> {
+  const segments: Array<{ type: 'code' | 'string' | 'comment'; text: string }> = [];
+  let i = 0;
+  let codeBuf = '';
+  const flushCode = () => {
+    if (codeBuf) {
+      segments.push({ type: 'code', text: codeBuf });
+      codeBuf = '';
+    }
+  };
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    // Single-quoted literal (supports '' escaping)
+    if (ch === "'") {
+      flushCode();
+      let j = i + 1;
+      while (j < sql.length) {
+        if (sql[j] === "'" && sql[j + 1] === "'") {
+          j += 2;
+        } else if (sql[j] === "'") {
+          j += 1;
+          break;
+        } else {
+          j += 1;
+        }
+      }
+      segments.push({ type: 'string', text: sql.slice(i, j) });
+      i = j;
+      continue;
+    }
+    // Line comment --
+    if (ch === '-' && sql[i + 1] === '-') {
+      flushCode();
+      const nl = sql.indexOf('\n', i + 2);
+      const end = nl === -1 ? sql.length : nl + 1;
+      segments.push({ type: 'comment', text: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    // Block comment /* ... */
+    if (ch === '/' && sql[i + 1] === '*') {
+      flushCode();
+      const close = sql.indexOf('*/', i + 2);
+      const end = close === -1 ? sql.length : close + 2;
+      segments.push({ type: 'comment', text: sql.slice(i, end) });
+      i = end;
+      continue;
+    }
+    codeBuf += ch;
+    i += 1;
+  }
+  flushCode();
+  return segments;
+}
+
+/**
+ * Replaces SQLite `date(expr)` calls with empty-string-safe PostgreSQL
+ * `NULLIF(TRIM(CAST(expr AS TEXT)), '')::date` using balanced parenthesis matching.
+ */
+function replaceDateFunctionCalls(code: string): string {
+  const re = /\bdate\s*\(/gi;
+  let out = '';
+  let lastIdx = 0;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(code)) !== null) {
+    const matchStart = m.index;
+    const prefix = code.slice(Math.max(0, matchStart - 16), matchStart);
+    // Do not rewrite table/dot column references like `x.date(` or DDL names
+    if (/\.\s*$/.test(prefix)) continue;
+
+    out += code.slice(lastIdx, matchStart);
+    const openParenIdx = code.indexOf('(', matchStart);
+    let depth = 1;
+    let j = openParenIdx + 1;
+    while (j < code.length && depth > 0) {
+      if (code[j] === "'") {
+        j++;
+        while (j < code.length) {
+          if (code[j] === "'" && code[j + 1] === "'") j += 2;
+          else if (code[j] === "'") { j++; break; }
+          else j++;
+        }
+        continue;
+      }
+      if (code[j] === '(') depth++;
+      else if (code[j] === ')') depth--;
+      j++;
+    }
+    if (depth !== 0) {
+      out += code.slice(matchStart);
+      lastIdx = code.length;
+      break;
+    }
+    const innerExpr = code.slice(openParenIdx + 1, j - 1).trim();
+    out += `NULLIF(TRIM(CAST(${innerExpr} AS TEXT)), '')::date`;
+    lastIdx = j;
+    re.lastIndex = j;
+  }
+  out += code.slice(lastIdx);
+  return out;
+}
+
+function resolveConflictTargets(tableName: string, cols: string[]): string[] | null {
+  const cleanTable = tableName.replace(/[`"]/g, '').toLowerCase();
+  const mapped = PG_CONFLICT_TARGETS[cleanTable];
+  if (mapped && mapped.every(c => cols.includes(c))) {
+    return mapped;
+  }
+  if (cols.includes('id')) return ['id'];
+  return null;
+}
+
+function rewriteInsertOrReplace(sql: string): string {
+  const m = sql.match(/^(\s*)INSERT\s+OR\s+REPLACE\s+INTO\s+([a-zA-Z0-9_`"]+)\s*\(([^)]+)\)\s*VALUES\s*([\s\S]+)$/i);
+  if (!m) return sql;
+  const [, indent, rawTable, rawCols, rest] = m;
+  const tableName = rawTable.replace(/[`"]/g, '');
+  const cols = rawCols.split(',').map(c => c.trim().replace(/[`"]/g, '')).filter(Boolean);
+  const conflictCols = resolveConflictTargets(tableName, cols);
+  const cleanRest = rest.replace(/;\s*$/, '');
+  if (!conflictCols) {
+    return `${indent}INSERT INTO ${tableName} (${cols.join(', ')}) VALUES ${cleanRest}`;
+  }
+  const updateCols = cols.filter(c => !conflictCols.includes(c));
+  const conflictClause = updateCols.length > 0
+    ? `ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${updateCols.map(c => `${c} = EXCLUDED.${c}`).join(', ')}`
+    : `ON CONFLICT (${conflictCols.join(', ')}) DO NOTHING`;
+  return `${indent}INSERT INTO ${tableName} (${cols.join(', ')}) VALUES ${cleanRest} ${conflictClause}`;
+}
+
+function rewriteOnDuplicateKeyUpdate(sql: string): string {
+  const m = sql.match(/^([\s\S]*?\bINSERT\s+INTO\s+([a-zA-Z0-9_`"]+)\s*\(([^)]+)\)[\s\S]*?)\bON\s+DUPLICATE\s+KEY\s+UPDATE\s+([\s\S]+)$/i);
+  if (!m) return sql;
+  const [, before, rawTable, rawCols, updateClause] = m;
+  const tableName = rawTable.replace(/[`"]/g, '');
+  const cols = rawCols.split(',').map(c => c.trim().replace(/[`"]/g, '')).filter(Boolean);
+  const conflictCols = resolveConflictTargets(tableName, cols) || PG_CONFLICT_TARGETS[tableName.toLowerCase()];
+  if (!conflictCols) return sql;
+  const pgUpdateClause = updateClause.replace(/\bVALUES\s*\(\s*([a-zA-Z0-9_`"]+)\s*\)/gi, (_, col) => `EXCLUDED.${col.replace(/[`"]/g, '')}`);
+  return `${before}ON CONFLICT (${conflictCols.join(', ')}) DO UPDATE SET ${pgUpdateClause}`;
+}
+
+// Helper to normalize SQL syntax differences from SQLite / MySQL into PostgreSQL
+const normalizeSqlForPostgres = (sql: string, options: { returningId?: boolean } = {}): string => {
   if (!sql || typeof sql !== 'string') return sql;
   let cleanSql = sql.trim();
+
   if (cleanSql.toUpperCase() === 'BEGIN TRANSACTION') {
-    return 'START TRANSACTION';
+    return 'BEGIN';
   }
-  if (cleanSql.toUpperCase().startsWith('INSERT OR REPLACE INTO')) {
-    cleanSql = cleanSql.replace(/^INSERT\s+OR\s+REPLACE\s+INTO/i, 'REPLACE INTO');
+
+  // PRAGMA table_info(table) -> PostgreSQL information_schema.columns
+  const pragmaMatch = cleanSql.match(/^PRAGMA\s+table_info\s*\(\s*[`"]?([a-zA-Z0-9_]+)[`"]?\s*\)\s*;?$/i);
+  if (pragmaMatch) {
+    return `SELECT column_name AS name, data_type AS type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = '${pragmaMatch[1].toLowerCase()}' ORDER BY ordinal_position`;
   }
-  // Normalize SQLite ON CONFLICT (...) DO UPDATE SET to MySQL ON DUPLICATE KEY UPDATE
-  if (/ON\s+CONFLICT/i.test(cleanSql)) {
-    cleanSql = cleanSql
-      .replace(/ON\s+CONFLICT\s*\([^)]*\)\s*DO\s+UPDATE\s+SET/gi, 'ON DUPLICATE KEY UPDATE')
-      .replace(/\bexcluded\.([a-zA-Z0-9_]+)\b/gi, 'VALUES($1)');
+
+  // SQLite catalog lookup -> pg_tables
+  if (/FROM\s+sqlite_master/i.test(cleanSql)) {
+    cleanSql = cleanSql.replace(
+      /SELECT\s+name\s+FROM\s+sqlite_master\s+WHERE\s+type\s*=\s*'table'\s+AND\s+name\s*=\s*\?/gi,
+      "SELECT tablename AS name FROM pg_tables WHERE schemaname = 'public' AND tablename = ?"
+    );
   }
-  // Normalize CAST(... AS INTEGER) to CAST(... AS SIGNED)
-  cleanSql = cleanSql.replace(/\bCAST\s*\(\s*(.*?)\s+AS\s+INTEGER\s*\)/gi, 'CAST($1 AS SIGNED)');
-  // Normalize CAST(... AS TEXT) to CAST(... AS CHAR)
-  cleanSql = cleanSql.replace(/\bCAST\s*\(\s*(.*?)\s+AS\s+TEXT\s*\)/gi, 'CAST($1 AS CHAR)');
-  cleanSql = cleanSql
-    .replace(/(=\s*)"([^"]*)"/g, "$1'$2'")
-    .replace(/(!=\s*)"([^"]*)"/g, "$1'$2'")
-    .replace(/(<>\s*)"([^"]*)"/g, "$1'$2'");
+
+  // Upserts & INSERT OR IGNORE / REPLACE
+  if (/^\s*INSERT\s+OR\s+IGNORE\s+INTO\b/i.test(cleanSql)) {
+    cleanSql = cleanSql.replace(/^\s*INSERT\s+OR\s+IGNORE\s+INTO\b/i, 'INSERT INTO').replace(/;\s*$/, '') + ' ON CONFLICT DO NOTHING';
+  } else if (/^\s*INSERT\s+OR\s+REPLACE\s+INTO\b/i.test(cleanSql)) {
+    cleanSql = rewriteInsertOrReplace(cleanSql);
+  } else if (/\bON\s+DUPLICATE\s+KEY\s+UPDATE\b/i.test(cleanSql)) {
+    cleanSql = rewriteOnDuplicateKeyUpdate(cleanSql);
+  }
+
+  // Transform only code segments (never inside string literals or comments)
+  let paramIndex = 0;
+  const segments = splitSqlSegments(cleanSql).map(seg => {
+    if (seg.type !== 'code') return seg.text;
+    let c = seg.text;
+    // Backtick identifiers -> double quotes
+    c = c.replace(/`([^`]+)`/g, '"$1"');
+    // Double-quoted SQL string literals after comparison operators -> single quotes
+    c = c
+      .replace(/(=\s*)"([^"]*)"/g, "$1'$2'")
+      .replace(/(!=\s*)"([^"]*)"/g, "$1'$2'")
+      .replace(/(<>\s*)"([^"]*)"/g, "$1'$2'");
+    // Cast & function alignment
+    c = c.replace(/\bCAST\s*\(\s*([\s\S]*?)\s+AS\s+SIGNED\s*\)/gi, 'CAST($1 AS INTEGER)');
+    c = c.replace(/\bCAST\s*\(\s*([\s\S]*?)\s+AS\s+CHAR\s*\)/gi, 'CAST($1 AS TEXT)');
+    c = c.replace(/\bIFNULL\s*\(/gi, 'COALESCE(');
+    c = c.replace(/\bGROUP_CONCAT\s*\(([^)]+)\)/gi, "STRING_AGG(CAST($1 AS TEXT), ',')");
+    // PostgreSQL LIKE is case-sensitive; ILIKE matches SQLite/MySQL case-insensitivity
+    c = c.replace(/\bLIKE\b/gi, 'ILIKE');
+    // Date comparisons on string columns
+    c = replaceDateFunctionCalls(c);
+    // ? placeholders -> $1, $2, ...
+    c = c.replace(/\?/g, () => `$${++paramIndex}`);
+    return c;
+  });
+
+  cleanSql = segments.join('').trim();
+
+  if (options.returningId) {
+    const insMatch = cleanSql.match(/^\s*INSERT\s+INTO\s+"?([a-zA-Z0-9_]+)"?\s+/i);
+    if (insMatch && !/\bRETURNING\b/i.test(cleanSql)) {
+      const tableName = insMatch[1].toLowerCase();
+      if (!PG_NO_ID_TABLES.has(tableName)) {
+        cleanSql = cleanSql.replace(/;\s*$/, '') + ' RETURNING id';
+      }
+    }
+  }
+
   return cleanSql;
 };
 
-// Transient MySQL connection errors that are safe to retry once on a fresh pooled connection
-const isTransientMysqlError = (err: any) => {
+// Transient PostgreSQL connection errors safe to retry once on a fresh pooled connection
+const isTransientPgError = (err: any) => {
   if (!err) return false;
   const code = String(err.code || '');
   const msg = String(err.message || '');
   return (
-    code === 'PROTOCOL_CONNECTION_LOST' ||
     code === 'ECONNRESET' ||
     code === 'ETIMEDOUT' ||
     code === 'EPIPE' ||
-    msg.includes('Connection lost') ||
+    code === '08000' ||
+    code === '08003' ||
+    code === '08006' ||
+    code === '57P01' ||
+    code === '57P02' ||
+    code === '57P03' ||
+    msg.includes('Connection terminated') ||
+    msg.includes('connection error') ||
     msg.includes('closed state')
   );
 };
 
-const runMysqlPoolQuery = async (client: any, isInTx: boolean, cleanSql: string, params: any) => {
+const runPgPoolQuery = async (client: any, isInTx: boolean, cleanSql: string, params: any) => {
   try {
     return await client.query(cleanSql, params);
   } catch (err) {
-    if (!isInTx && mysqlPool && isTransientMysqlError(err)) {
-      return await mysqlPool.query(cleanSql, params);
+    if (!isInTx && pgPool && isTransientPgError(err)) {
+      return await pgPool.query(cleanSql, params);
     }
     throw err;
   }
@@ -169,15 +398,15 @@ const runMysqlPoolQuery = async (client: any, isInTx: boolean, cleanSql: string,
 const run = async (sql: any, params: any = []): Promise<any> => {
   await ensureDbReady();
   const txStore = txStorage.getStore();
-  if (activeEngine === 'mysql') {
-    const cleanSql = normalizeSqlForMysql(sql);
-    const isInTx = Boolean(txStore && txStore.mysqlConnection);
-    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
+  if (activeEngine === 'postgres') {
+    const cleanSql = normalizeSqlForPostgres(sql, { returningId: true });
+    const isInTx = Boolean(txStore && txStore.pgClient);
+    const client = isInTx ? txStore.pgClient : pgPool;
     if (client) {
-      const [result] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
+      const result = await runPgPoolQuery(client, isInTx, cleanSql, params);
       return {
-        lastID: result ? result.insertId : null,
-        changes: result ? result.affectedRows : 0
+        lastID: result.rows && result.rows.length > 0 && result.rows[0].id !== undefined ? result.rows[0].id : null,
+        changes: result.rowCount ?? 0
       };
     }
   }
@@ -194,13 +423,13 @@ const run = async (sql: any, params: any = []): Promise<any> => {
 const all = async (sql: any, params: any = []): Promise<any> => {
   await ensureDbReady();
   const txStore = txStorage.getStore();
-  if (activeEngine === 'mysql') {
-    const cleanSql = normalizeSqlForMysql(sql);
-    const isInTx = Boolean(txStore && txStore.mysqlConnection);
-    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
+  if (activeEngine === 'postgres') {
+    const cleanSql = normalizeSqlForPostgres(sql);
+    const isInTx = Boolean(txStore && txStore.pgClient);
+    const client = isInTx ? txStore.pgClient : pgPool;
     if (client) {
-      const [rows] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
-      return rows || [];
+      const result = await runPgPoolQuery(client, isInTx, cleanSql, params);
+      return result.rows || [];
     }
   }
 
@@ -216,13 +445,13 @@ const all = async (sql: any, params: any = []): Promise<any> => {
 const get = async (sql: any, params: any = []): Promise<any> => {
   await ensureDbReady();
   const txStore = txStorage.getStore();
-  if (activeEngine === 'mysql') {
-    const cleanSql = normalizeSqlForMysql(sql);
-    const isInTx = Boolean(txStore && txStore.mysqlConnection);
-    const client = isInTx ? txStore.mysqlConnection : mysqlPool;
+  if (activeEngine === 'postgres') {
+    const cleanSql = normalizeSqlForPostgres(sql);
+    const isInTx = Boolean(txStore && txStore.pgClient);
+    const client = isInTx ? txStore.pgClient : pgPool;
     if (client) {
-      const [rows] = await runMysqlPoolQuery(client, isInTx, cleanSql, params);
-      return rows && rows.length > 0 ? rows[0] : null;
+      const result = await runPgPoolQuery(client, isInTx, cleanSql, params);
+      return result.rows && result.rows.length > 0 ? result.rows[0] : null;
     }
   }
 
@@ -250,21 +479,23 @@ const withTransaction = async (callback) => {
     return await callback({ run, all, get });
   }
 
-  if (activeEngine === 'mysql' && mysqlPool) {
-    const connection = await mysqlPool.getConnection();
-    await connection.beginTransaction();
-    return txStorage.run({ inTx: true, mysqlConnection: connection }, async () => {
-      try {
-        const result = await callback({ run, all, get });
-        await connection.commit();
-        return result;
-      } catch (err) {
-        await connection.rollback();
-        throw err;
-      } finally {
-        connection.release();
-      }
-    });
+  if (activeEngine === 'postgres' && pgPool) {
+    const client = await pgPool.connect();
+    try {
+      await client.query('BEGIN');
+      return await txStorage.run({ inTx: true, pgClient: client }, async () => {
+        try {
+          const result = await callback({ run, all, get });
+          await client.query('COMMIT');
+          return result;
+        } catch (err) {
+          await client.query('ROLLBACK').catch(() => {});
+          throw err;
+        }
+      });
+    } finally {
+      client.release();
+    }
   }
 
   // SQLite transaction with async lock to prevent concurrent transaction collision
@@ -289,198 +520,158 @@ const withTransaction = async (callback) => {
   });
 };
 
+function buildPostgresPoolConfig(): { poolConfig: any; displayLabel: string; sslLabel: string } {
+  const { pgConfig, displayLabel, sslLabel } = buildPgConnectionConfig(false);
+  return { poolConfig: pgConfig, displayLabel, sslLabel };
+}
+
 async function initDbInternal() {
-  const dbTypePref = (process.env.DB_TYPE || 'sqlite').toLowerCase();
+  const dbTypePref = (process.env.DB_TYPE || '').toLowerCase();
+  const isProduction = process.env.NODE_ENV === 'production';
+  const hasPgUrl = Boolean(process.env.DATABASE_URL && /^postgres(ql)?:\/\//i.test(process.env.DATABASE_URL.trim()));
+  const hasPgVars = Boolean(process.env.PGHOST || process.env.PGDATABASE);
+  const usePostgres = dbTypePref === 'postgres' || dbTypePref === 'postgresql' || hasPgUrl || hasPgVars || (isProduction && dbTypePref !== 'sqlite');
 
-  if (dbTypePref === 'mysql') {
-    const host = process.env.MYSQL_HOST || 'localhost';
-    const port = parseInt(process.env.MYSQL_PORT, 10) || 3306;
-    const user = process.env.MYSQL_USER || 'root';
-    const password = process.env.MYSQL_PASSWORD || '';
-    const database = process.env.MYSQL_DATABASE || 'railway_roster';
-    const isProduction = process.env.NODE_ENV === 'production';
-
-    // Build SSL config from MYSQL_SSL_CA env var (PEM string).
-    // Required for Aiven and other managed cloud MySQL providers that use a
-    // project-specific CA not in the system trust store.
-    // Set rejectUnauthorized: true so the server certificate is always verified.
-    let sslConfig: any = undefined;
-    const localCaPath = path.join(__dirname, 'aiven-ca.pem');
-    if (process.env.MYSQL_SSL_CA) {
-      sslConfig = { ca: process.env.MYSQL_SSL_CA, rejectUnauthorized: true };
-    } else if (fs.existsSync(localCaPath) && host.includes('aiven')) {
-      sslConfig = { ca: fs.readFileSync(localCaPath, 'utf8'), rejectUnauthorized: true };
-    } else if (isProduction && process.env.MYSQL_SSL_DISABLE !== 'true') {
-      // No custom CA provided but we are in production: enforce TLS unless explicitly disabled
-      // or rejectUnauthorized=false is opted in for managed TCP proxies.
-      sslConfig = {
-        rejectUnauthorized: process.env.MYSQL_SSL_REJECT_UNAUTHORIZED !== 'false'
-      };
-    }
-
-    try {
-      console.log(`[DB Engine] Connecting to MySQL at ${host}:${port} as '${user}', database '${database}'...`);
-      if (sslConfig) {
-        console.log(`[DB Engine] TLS: ${process.env.MYSQL_SSL_CA ? 'Custom CA cert' : `System CAs (rejectUnauthorized: ${sslConfig.rejectUnauthorized})`}`);
+  if (usePostgres) {
+    const { poolConfig, displayLabel, sslLabel } = buildPostgresPoolConfig();
+    if (!hasPgUrl && !hasPgVars) {
+      const missingErr = new Error(
+        'PostgreSQL configuration missing: set DATABASE_URL (e.g. postgresql://user:pass@host:5432/dbname?sslmode=require) or PGHOST/PGUSER/PGPASSWORD/PGDATABASE.'
+      );
+      if (isProduction) {
+        console.error(`\n❌ [FATAL] ${missingErr.message}`);
+        throw missingErr;
       }
+      console.warn(`\n⚠️  [DATABASE WARNING] ${missingErr.message}`);
+      console.warn(`   Falling back to SQLite at ${dbPath} until PostgreSQL is configured in .env.\n`);
+    } else {
+      try {
+        console.log(`[DB Engine] Connecting to PostgreSQL at ${displayLabel}...`);
+        console.log(`[DB Engine] SSL: ${sslLabel}`);
 
-      // Connect directly to the target database.
-      // Do NOT run CREATE DATABASE — managed providers (Aiven) do not grant that
-      // privilege to application users, and the database already exists.
-      mysqlPool = mysql.createPool({
-        host,
-        port,
-        user,
-        password,
-        database,
-        connectTimeout: 15000,
-        waitForConnections: true,
-        connectionLimit: 20,
-        queueLimit: 0,
-        enableKeepAlive: true,
-        keepAliveInitialDelay: 10000,
-        maxIdle: 5,
-        idleTimeout: 30000,
-        multipleStatements: true,
-        decimalNumbers: true,
-        dateStrings: true,
-        ...(sslConfig ? { ssl: sslConfig } : {})
-      });
+        pgPool = new Pool(poolConfig);
+        pgPool.on('error', (poolErr: any) => {
+          console.warn('[DB Engine] Idle PostgreSQL client error:', poolErr?.message || poolErr);
+        });
 
-      // Verify connection with brief retry to absorb transient cloud proxy drops
-      let verified = false;
-      let lastVerifyErr: any = null;
-      for (let attempt = 1; attempt <= 3; attempt++) {
-        try {
-          await mysqlPool.query('SELECT 1');
-          verified = true;
-          break;
-        } catch (vErr: any) {
-          lastVerifyErr = vErr;
-          if (attempt < 3) {
-            console.warn(`[DB Engine] MySQL handshake attempt ${attempt}/3 failed (${vErr.message}); retrying...`);
-            await new Promise(resolve => setTimeout(resolve, 1500));
+        // Verify connection with brief retry to absorb Neon/cloud cold starts
+        let verified = false;
+        let lastVerifyErr: any = null;
+        for (let attempt = 1; attempt <= 3; attempt++) {
+          try {
+            await pgPool.query('SELECT 1');
+            verified = true;
+            break;
+          } catch (vErr: any) {
+            lastVerifyErr = vErr;
+            if (attempt < 3) {
+              console.warn(`[DB Engine] PostgreSQL handshake attempt ${attempt}/3 failed (${vErr.message}); retrying...`);
+              await new Promise(resolve => setTimeout(resolve, 1500));
+            }
           }
         }
+        if (!verified) throw lastVerifyErr;
+
+        activeEngine = 'postgres';
+        activePgDatabaseLabel = displayLabel;
+
+        console.log(`\n================================================================`);
+        console.log(`🐘 [DATABASE ENGINE] PostgreSQL Active: ${displayLabel}`);
+        console.log(`   SSL: ${sslLabel}`);
+        console.log(`================================================================\n`);
+
+        // Apply complete idempotent PostgreSQL schema (CREATE TABLE IF NOT EXISTS)
+        if (fs.existsSync(schemaSqlPath)) {
+          const schemaSql = fs.readFileSync(schemaSqlPath, 'utf8');
+          await pgPool.query(schemaSql);
+          console.log('[DB Engine] PostgreSQL schema verified (CREATE TABLE IF NOT EXISTS — existing data preserved).');
+        }
+
+        // Safe incremental column checks for any older PostgreSQL tables
+        const pgSafeAlters = [
+          "ALTER TABLE users ADD COLUMN IF NOT EXISTS pin_hash TEXT DEFAULT NULL",
+          "ALTER TABLE ta_entries ADD COLUMN IF NOT EXISTS duty_date TEXT DEFAULT NULL",
+          "ALTER TABLE ta_entries ADD COLUMN IF NOT EXISTS ta_ord TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS pin_hash TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS cug_number TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS contact_number TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS email TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS signature_data TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS signature_updated_at TEXT DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS hrms_id TEXT DEFAULT ''",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS seniority_no INTEGER DEFAULT NULL",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS is_relieved INTEGER DEFAULT 0",
+          "ALTER TABLE staff ADD COLUMN IF NOT EXISTS relieved_note TEXT DEFAULT NULL",
+          "ALTER TABLE non_daily_trains ADD COLUMN IF NOT EXISTS last_day_train_number TEXT DEFAULT NULL",
+          "ALTER TABLE non_daily_trains ADD COLUMN IF NOT EXISTS last_day_coaches TEXT DEFAULT 'SL / AC'",
+          "ALTER TABLE non_daily_trains ADD COLUMN IF NOT EXISTS from_date TEXT DEFAULT NULL",
+          "ALTER TABLE non_daily_trains ADD COLUMN IF NOT EXISTS to_date TEXT DEFAULT NULL",
+          "ALTER TABLE non_daily_trains ADD COLUMN IF NOT EXISTS total_days INTEGER DEFAULT 2",
+          "ALTER TABLE nda_entries ADD COLUMN IF NOT EXISTS is_manual_row INTEGER DEFAULT 0",
+          "ALTER TABLE diary_entries ADD COLUMN IF NOT EXISTS is_manual_row INTEGER DEFAULT 0",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS hrms_id TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS depot TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS working_station TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS joining_date_depot TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS actually_working_depot TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS pay_level TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS pay_grade TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS basic_pay TEXT DEFAULT NULL",
+          "ALTER TABLE seniority_list ADD COLUMN IF NOT EXISTS gross_amount TEXT DEFAULT NULL"
+        ];
+        for (const alterSql of pgSafeAlters) {
+          try { await pgPool.query(alterSql); } catch (_) {}
+        }
+
+        // Ensure Admin 12345 / CLICKME exists
+        console.log('[DB Engine] Checking admin user...');
+        const clickmeHash = await bcrypt.hash('CLICKME', 10);
+        const primaryAdmin = await get("SELECT * FROM users WHERE username = '12345'");
+        if (!primaryAdmin) {
+          await run(
+            `INSERT INTO users (username, name, email, password_hash, role, status, approved_at, approved_by)
+             VALUES (?, ?, ?, ?, 'Admin', 'APPROVED', CURRENT_TIMESTAMP, 'SYSTEM')`,
+            ['12345', 'Railway Officer / Administrator', 'admin12345@railway.gov.in', clickmeHash]
+          );
+          console.log('[DB Engine] Seeded Admin (ID: 12345 / Password: CLICKME) in PostgreSQL.');
+        } else {
+          await run(
+            `UPDATE users SET password_hash = ?, role = 'Admin', status = 'APPROVED' WHERE username = '12345'`,
+            [clickmeHash]
+          );
+        }
+
+        const staffCount = await get("SELECT COUNT(*) as count FROM staff");
+        if (!staffCount || staffCount.count === 0) {
+          console.log(`[DB Engine] ℹ️ PostgreSQL tables are ready but no staff data found yet.`);
+          console.log(`   → Run 'npm run migrate:postgres' to migrate existing roster.db data, or wait for auto-seeding.`);
+        } else {
+          await applySeniorityPdfEnrichment({ run, get, all }).catch((e: any) =>
+            console.warn('Seniority PDF enrichment warning (PostgreSQL):', e?.message || e)
+          );
+          return;
+        }
+        // If DB is completely empty, fall through to shared initial seeding logic below!
+      } catch (pgErr: any) {
+        if (pgPool) {
+          await pgPool.end().catch(() => {});
+          pgPool = null;
+        }
+        activeEngine = 'sqlite';
+        if (isProduction) {
+          console.error(`\n❌ [FATAL] Cannot connect to PostgreSQL in production: ${pgErr.message}`);
+          console.error(`   Target: ${displayLabel}`);
+          console.error(`   Verify DATABASE_URL or PGHOST / PGPORT / PGUSER / PGPASSWORD / PGDATABASE environment variables.`);
+          throw pgErr;
+        }
+        console.warn(`\n⚠️  [DATABASE WARNING] Could not connect to PostgreSQL (${pgErr.message}).`);
+        console.warn(`   Falling back to SQLite at ${dbPath} (local development only).\n`);
       }
-      if (!verified) throw lastVerifyErr;
-      activeEngine = 'mysql';
-
-      console.log(`\n================================================================`);
-      console.log(`🐬 [DATABASE ENGINE] MySQL Active: Database '${database}'`);
-      console.log(`   Host: ${host}:${port} | User: ${user}`);
-      console.log(`   TLS: ${sslConfig ? (process.env.MYSQL_SSL_CA ? 'Custom CA cert' : 'System CAs') : 'disabled'}`);
-      console.log(`================================================================\n`);
-
-      // Apply schema — all statements use CREATE TABLE IF NOT EXISTS.
-      // Safe to re-run: never drops or truncates existing tables.
-      if (fs.existsSync(schemaSqlPath)) {
-        const schemaSql = fs.readFileSync(schemaSqlPath, 'utf8');
-        await mysqlPool.query(schemaSql);
-        console.log('[DB Engine] Schema applied (CREATE TABLE IF NOT EXISTS — existing data preserved).');
-      }
-
-      // Safe column migrations: ALTER TABLE ADD/MODIFY silently fails if already done
-      try { await mysqlPool.query("ALTER TABLE users MODIFY COLUMN role ENUM('Admin','Staff','Viewer','Employee') NOT NULL DEFAULT 'Employee'"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE users ADD COLUMN pin_hash VARCHAR(255) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE ta_entries ADD COLUMN ta_ord VARCHAR(50) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN pin_hash VARCHAR(255) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN cug_number VARCHAR(50) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN contact_number VARCHAR(50) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN email VARCHAR(100) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN signature_data MEDIUMTEXT DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE staff ADD COLUMN signature_updated_at VARCHAR(50) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN last_day_train_number VARCHAR(100) DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN last_day_coaches VARCHAR(100) DEFAULT 'SL / AC'"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN from_date DATE DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN to_date DATE DEFAULT NULL"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE non_daily_trains ADD COLUMN total_days INT DEFAULT 2"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE nda_entries ADD COLUMN is_manual_row TINYINT DEFAULT 0"); } catch (_) {}
-      try { await mysqlPool.query("ALTER TABLE diary_entries ADD COLUMN is_manual_row TINYINT DEFAULT 0"); } catch (_) {}
-      try { await mysqlPool.query("UPDATE non_daily_trains SET total_days = 3 WHERE train_number IN ('22882', '17221', '17069', '17261')"); } catch (_) {}
-      const seniorityNewMySqlCols = [
-        ['hrms_id', 'VARCHAR(50) DEFAULT NULL'],
-        ['depot', 'VARCHAR(100) DEFAULT NULL'],
-        ['working_station', 'VARCHAR(100) DEFAULT NULL'],
-        ['joining_date_depot', 'VARCHAR(50) DEFAULT NULL'],
-        ['actually_working_depot', 'VARCHAR(120) DEFAULT NULL'],
-        ['pay_level', 'VARCHAR(20) DEFAULT NULL'],
-        ['pay_grade', 'VARCHAR(30) DEFAULT NULL'],
-        ['basic_pay', 'VARCHAR(30) DEFAULT NULL'],
-        ['gross_amount', 'VARCHAR(30) DEFAULT NULL']
-      ];
-      for (const [colName, colDef] of seniorityNewMySqlCols) {
-        try { await mysqlPool.query(`ALTER TABLE seniority_list ADD COLUMN ${colName} ${colDef}`); } catch (_) {}
-      }
-      try {
-        await mysqlPool.query(`
-          CREATE TABLE IF NOT EXISTS general_summary_remittance (
-            id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            staff_id INT NOT NULL,
-            month_year VARCHAR(10) NOT NULL,
-            data_json LONGTEXT NOT NULL,
-            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-            UNIQUE KEY uk_gsr_staff_month (staff_id, month_year),
-            INDEX idx_gsr_staff (staff_id),
-            INDEX idx_gsr_month (month_year)
-          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        `);
-      } catch (_) {}
-
-      console.log('[DB Engine] Checking admin user...');
-      // Ensure Admin 12345 / CLICKME exists (upsert — never overwrites other users)
-      const clickmeHash = await bcrypt.hash('CLICKME', 10);
-      const primaryAdmin = await get("SELECT * FROM users WHERE username = '12345'");
-      if (!primaryAdmin) {
-        await run(
-          `INSERT INTO users (username, name, email, password_hash, role, status, approved_at, approved_by)
-           VALUES (?, ?, ?, ?, 'Admin', 'APPROVED', CURRENT_TIMESTAMP, 'SYSTEM')`,
-          ['12345', 'Railway Officer / Administrator', 'admin12345@railway.gov.in', clickmeHash]
-        );
-        console.log('[DB Engine] Seeded Admin (ID: 12345 / Password: CLICKME) in MySQL.');
-      } else {
-        await run(
-          `UPDATE users SET password_hash = ?, role = 'Admin', status = 'APPROVED' WHERE username = '12345'`,
-          [clickmeHash]
-        );
-      }
-
-      console.log('[DB Engine] Admin user verified (staff PF sync will run in background after server bind).');
-
-      const staffCount = await get("SELECT COUNT(*) as count FROM staff");
-      if (!staffCount || staffCount.count === 0) {
-        console.log(`[DB Engine] ℹ️ MySQL tables are ready but no staff data found.`);
-        console.log(`   → Run 'npm run migrate:mysql' to migrate from local SQLite, or seed manually.`);
-      } else {
-        await applySeniorityPdfEnrichment({ run, get, all }).catch((e: any) =>
-          console.warn('Seniority PDF enrichment warning (MySQL):', e?.message || e)
-        );
-      }
-
-      return; // SUCCESS — do not fall through to SQLite
-
-    } catch (mysqlErr) {
-      // In production a MySQL failure is fatal.
-      // We must NOT silently fall back to SQLite: Render's filesystem is ephemeral
-      // so any data written there will be lost on the next deploy or restart.
-      if (isProduction) {
-        console.error(`\n❌ [FATAL] Cannot connect to MySQL in production: ${mysqlErr.message}`);
-        console.error(`   Host: ${host}:${port} | DB: ${database}`);
-        console.error(`   Verify these MySQL environment variables are set correctly:`);
-        console.error(`     DB_TYPE, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE, MYSQL_SSL_CA`);
-        throw mysqlErr;
-      }
-      // Local dev only: warn and fall back to SQLite
-      console.warn(`\n⚠️  [DATABASE WARNING] Could not connect to MySQL (${mysqlErr.message}).`);
-      console.warn(`   Falling back to SQLite at ${dbPath} (local development only).`);
-      console.warn(`   Set DB_TYPE=sqlite in .env to suppress this warning.\n`);
-      activeEngine = 'sqlite';
     }
   }
 
-  // --- SQLite Initialization (Fallback or when DB_TYPE=sqlite) ---
-  console.log(`[DB Engine] Using SQLite database (${dbPath})`);
+  if (activeEngine === 'sqlite') {
+    console.log(`[DB Engine] Using SQLite database (${dbPath})`);
 
   // Create users table for authentication & admin verification
   await run(`
@@ -591,29 +782,6 @@ async function initDbInternal() {
   try {
     await run(`ALTER TABLE links ADD COLUMN status TEXT DEFAULT 'published'`);
   } catch (e) { }
-
-  // Auto-seed initial published link sets for categories if empty
-  try {
-    const existingSets = await all('SELECT COUNT(*) as count FROM link_sets');
-    if (!existingSets || existingSets[0].count === 0) {
-      const cats = await all('SELECT * FROM categories');
-      for (const cat of cats) {
-        const defaultDate = cat.id === 1 ? '2026-07-01' : '2020-01-01';
-        const res = await run(
-          `INSERT INTO link_sets (category_id, name, status, effective_from) VALUES (?, ?, 'published', ?)`,
-          [cat.id, `${cat.name} (Current Link Schedule)`, defaultDate]
-        );
-        await run(
-          `UPDATE links SET link_set_id = ?, status = 'published' WHERE category_id = ? AND (link_set_id IS NULL OR link_set_id = 0)`,
-          [(res as any).lastID, cat.id]
-        );
-      }
-    } else {
-      await run(`UPDATE links SET status = 'published' WHERE status IS NULL OR status = ''`);
-    }
-  } catch (err) {
-    console.error('Error migrating link sets in db.js:', err);
-  }
 
   await run(`
     CREATE TABLE IF NOT EXISTS slot_customizations (
@@ -1117,6 +1285,7 @@ async function initDbInternal() {
       // Ignore if index already exists or syntax differs
     }
   }
+  } // end SQLite schema & index initialization
 
   // Check if categories are seeded
   const catCount = await get('SELECT COUNT(*) as count FROM categories');
@@ -1128,6 +1297,9 @@ async function initDbInternal() {
       (2, 'TTI / Sleeper Staff', 'TTI_SLEEPER', 63, '2026-08-01'),
       (3, 'Ladies Staff / TTE', 'LADIES_TTE', 7, '2026-08-01')
     `);
+    if (activeEngine === 'postgres' && pgPool) {
+      await pgPool.query("SELECT setval(pg_get_serial_sequence('categories', 'id'), COALESCE(MAX(id), 1)) FROM categories").catch(() => {});
+    }
 
     // Seed COR links (21 links)
     const corLinks = [
@@ -1673,6 +1845,9 @@ async function initDbInternal() {
       `INSERT INTO categories (id, name, code, cycle_length, anchor_date)
        VALUES (4, 'Leave Reserve (LR) Staff', 'LR_STAFF', 22, '2026-08-01')`
     );
+    if (activeEngine === 'postgres' && pgPool) {
+      await pgPool.query("SELECT setval(pg_get_serial_sequence('categories', 'id'), COALESCE(MAX(id), 1)) FROM categories").catch(() => {});
+    }
   }
 
   // Check if Category 4 staff is already seeded in the database
@@ -1732,55 +1907,56 @@ async function initDbInternal() {
     await run(`UPDATE categories SET cycle_length = ? WHERE id = 4 OR code = 'LR_STAFF'`, [cat4StaffCount.count]);
   }
 
-  // Create Non-Daily Trains table
-  await run(`
-    CREATE TABLE IF NOT EXISTS non_daily_trains (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      day_of_week TEXT NOT NULL, -- 'SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'
-      train_number TEXT NOT NULL,
-      last_day_train_number TEXT,
-      departure_station TEXT,
-      departure_time TEXT,
-      arrival_station TEXT,
-      arrival_time TEXT,
-      coaches TEXT DEFAULT 'SL / AC',
-      last_day_coaches TEXT DEFAULT 'SL / AC',
-      remarks TEXT,
-      assigned_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
-      assigned_staff_name TEXT,
-      total_days INTEGER DEFAULT 2,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
-
+  // Ensure published link_sets exist for seeded categories (runs on both PostgreSQL & SQLite)
   try {
-    await run(`ALTER TABLE non_daily_trains ADD COLUMN last_day_train_number TEXT`);
-  } catch (e) {
-    // Column already exists
+    const existingSets = await all('SELECT COUNT(*) as count FROM link_sets');
+    if (!existingSets || existingSets[0].count === 0) {
+      const cats = await all('SELECT * FROM categories');
+      for (const cat of cats) {
+        const defaultDate = cat.id === 1 ? '2026-07-01' : '2020-01-01';
+        const res = await run(
+          `INSERT INTO link_sets (category_id, name, status, effective_from) VALUES (?, ?, 'published', ?)`,
+          [cat.id, `${cat.name} (Current Link Schedule)`, defaultDate]
+        );
+        await run(
+          `UPDATE links SET link_set_id = ?, status = 'published' WHERE category_id = ? AND (link_set_id IS NULL OR link_set_id = 0)`,
+          [(res as any).lastID, cat.id]
+        );
+      }
+    } else {
+      await run(`UPDATE links SET status = 'published' WHERE status IS NULL OR status = ''`);
+    }
+  } catch (err) {
+    console.error('Error migrating link sets in db.ts:', err);
   }
 
-  try {
-    await run(`ALTER TABLE non_daily_trains ADD COLUMN last_day_coaches TEXT DEFAULT 'SL / AC'`);
-  } catch (e) {
-    // Column already exists
-  }
+  if (activeEngine === 'sqlite') {
+    // Create Non-Daily Trains table (PostgreSQL creates it via postgres_schema.sql)
+    await run(`
+      CREATE TABLE IF NOT EXISTS non_daily_trains (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        day_of_week TEXT NOT NULL, -- 'SUNDAY', 'MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY'
+        train_number TEXT NOT NULL,
+        last_day_train_number TEXT,
+        departure_station TEXT,
+        departure_time TEXT,
+        arrival_station TEXT,
+        arrival_time TEXT,
+        coaches TEXT DEFAULT 'SL / AC',
+        last_day_coaches TEXT DEFAULT 'SL / AC',
+        remarks TEXT,
+        assigned_staff_id INTEGER REFERENCES staff(id) ON DELETE SET NULL,
+        assigned_staff_name TEXT,
+        total_days INTEGER DEFAULT 2,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
 
-  try {
-    await run(`ALTER TABLE non_daily_trains ADD COLUMN from_date TEXT`);
-  } catch (e) {
-    // Column already exists
-  }
-
-  try {
-    await run(`ALTER TABLE non_daily_trains ADD COLUMN to_date TEXT`);
-  } catch (e) {
-    // Column already exists
-  }
-
-  try {
-    await run(`ALTER TABLE non_daily_trains ADD COLUMN total_days INTEGER DEFAULT 2`);
-  } catch (e) {
-    // Column already exists
+    try { await run(`ALTER TABLE non_daily_trains ADD COLUMN last_day_train_number TEXT`); } catch (e) {}
+    try { await run(`ALTER TABLE non_daily_trains ADD COLUMN last_day_coaches TEXT DEFAULT 'SL / AC'`); } catch (e) {}
+    try { await run(`ALTER TABLE non_daily_trains ADD COLUMN from_date TEXT`); } catch (e) {}
+    try { await run(`ALTER TABLE non_daily_trains ADD COLUMN to_date TEXT`); } catch (e) {}
+    try { await run(`ALTER TABLE non_daily_trains ADD COLUMN total_days INTEGER DEFAULT 2`); } catch (e) {}
   }
 
   try {
@@ -1897,46 +2073,42 @@ async function initDbInternal() {
   // SENIORITY LIST TABLE & SEEDING (139 STAFF MEMBERS)
   // Hierarchy Priority: 1. CTI > 2. TTI > 3. SRTE > 4. Sr.CCTC > 5. CCTC
   // ----------------------------------------------------
-  await run(`
-    CREATE TABLE IF NOT EXISTS seniority_list (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      sl_no INTEGER UNIQUE NOT NULL,
-      name TEXT NOT NULL,
-      designation TEXT NOT NULL,
-      cug_number TEXT,
-      contact_number TEXT,
-      pf_number TEXT,
-      email TEXT,
-      desg_rank INTEGER,
-      hierarchy_tier INTEGER,
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )
-  `);
+  if (activeEngine === 'sqlite') {
+    await run(`
+      CREATE TABLE IF NOT EXISTS seniority_list (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        sl_no INTEGER UNIQUE NOT NULL,
+        name TEXT NOT NULL,
+        designation TEXT NOT NULL,
+        cug_number TEXT,
+        contact_number TEXT,
+        pf_number TEXT,
+        email TEXT,
+        desg_rank INTEGER,
+        hierarchy_tier INTEGER,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
 
-  // Ensure desg_rank, hierarchy_tier, and working_designation columns exist on existing DBs
-  try {
-    await run('ALTER TABLE seniority_list ADD COLUMN desg_rank INTEGER');
-  } catch (e) { }
-  try {
-    await run('ALTER TABLE seniority_list ADD COLUMN hierarchy_tier INTEGER');
-  } catch (e) { }
-  try {
-    await run("ALTER TABLE seniority_list ADD COLUMN working_designation TEXT");
-  } catch (e) { }
-  for (const colName of [
-    'hrms_id',
-    'depot',
-    'working_station',
-    'joining_date_depot',
-    'actually_working_depot',
-    'pay_level',
-    'pay_grade',
-    'basic_pay',
-    'gross_amount'
-  ]) {
-    try {
-      await run(`ALTER TABLE seniority_list ADD COLUMN ${colName} TEXT`);
-    } catch (e) { }
+    // Ensure desg_rank, hierarchy_tier, and working_designation columns exist on existing DBs
+    try { await run('ALTER TABLE seniority_list ADD COLUMN desg_rank INTEGER'); } catch (e) { }
+    try { await run('ALTER TABLE seniority_list ADD COLUMN hierarchy_tier INTEGER'); } catch (e) { }
+    try { await run("ALTER TABLE seniority_list ADD COLUMN working_designation TEXT"); } catch (e) { }
+    for (const colName of [
+      'hrms_id',
+      'depot',
+      'working_station',
+      'joining_date_depot',
+      'actually_working_depot',
+      'pay_level',
+      'pay_grade',
+      'basic_pay',
+      'gross_amount'
+    ]) {
+      try {
+        await run(`ALTER TABLE seniority_list ADD COLUMN ${colName} TEXT`);
+      } catch (e) { }
+    }
   }
 
   // Keep VS Chandrika in TTI list (not in COR list) for working purposes
@@ -2180,7 +2352,7 @@ async function syncStaffPfAccounts(runFn, allFn, getFn) {
           await runFn(
             `INSERT INTO staff_pins (pf_no, staff_id, pin_hash, failed_attempts, locked_until)
              VALUES (?, ?, ?, 0, NULL)
-             ON DUPLICATE KEY UPDATE pin_hash = COALESCE(staff_pins.pin_hash, VALUES(pin_hash))`,
+             ON CONFLICT (pf_no) DO UPDATE SET pin_hash = COALESCE(staff_pins.pin_hash, EXCLUDED.pin_hash)`,
             [cleanPf, s.id, effectivePin]
           );
         } catch (e) {
@@ -2198,11 +2370,16 @@ async function syncStaffPfAccounts(runFn, allFn, getFn) {
   }
 }
 
+const getDbEngine = () => activeEngine;
+const getDbPath = () => (activeEngine === 'postgres' ? `postgres://${activePgDatabaseLabel || 'postgresql'}` : dbPath);
+const getPool = () => pgPool;
+
 module.exports = {
   db: getSqliteDb,
-  getDbEngine: () => activeEngine,
-  getDbPath: () => (activeEngine === 'mysql' ? `mysql://${process.env.MYSQL_HOST || 'localhost'}/${process.env.MYSQL_DATABASE || 'railway_roster'}` : dbPath),
-  getPool: () => mysqlPool,
+  getDbEngine,
+  getDbPath,
+  getPool,
+  normalizeSqlForPostgres,
   initDb,
   closeDatabase,
   syncStaffPfAccounts: () => syncStaffPfAccounts(run, all, get),
@@ -2214,8 +2391,12 @@ module.exports = {
 
 export {
   getSqliteDb as db,
+  getDbEngine,
+  getDbPath,
+  getPool,
   activeEngine,
-  mysqlPool,
+  pgPool,
+  normalizeSqlForPostgres,
   initDb,
   closeDatabase,
   run,
